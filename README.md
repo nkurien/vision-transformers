@@ -7,7 +7,7 @@ A Vision Transformer (ViT) written from scratch in pure NumPy. No PyTorch, no Te
 ## Results
 
 - **MNIST (from scratch, ViT-Small):** `98.58%` val accuracy (epoch 37)
-- **Stanford Dogs (120 breeds, ViT-Base fine-tuned):** `87.62%` top-1 val accuracy (`val_loss = 0.3857`, epoch 2), ~250 ms per photo on CPU, with live attention rollout heatmaps
+- **Stanford Dogs (120 breeds, ViT-Base fine-tuned):** `89.39%` top-1 val accuracy (`val_loss = 0.3786`, epoch 5), ~250 ms per photo on CPU, with live attention rollout heatmaps
 - **Parity with PyTorch/`timm`:** `0.99997` logit cosine similarity on real images (`0.0` preprocessing diff) after exporting pretrained `vit_base_patch16_224` weights to `.npy`
 - **Gradient checks:** all 23 parameter tensors pass central finite differences (`max rel error < 3e-7`)
 
