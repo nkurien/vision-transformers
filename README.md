@@ -8,8 +8,8 @@ Pure NumPy implementation of multi-head self-attention and Vision Transformers (
 |-------|------|--------|
 | 1 | MultiHeadAttention + backprop | ✅ Done |
 | 2 | ViT on MNIST (≥95% val acc) | ✅ Done — 98.58% val acc @ epoch 37 |
-| 3 | Fine-tune on Stanford Dogs (≥75%) | 🔧 In progress — pipeline verified (timm cosine sim 0.99997, ~1.3h/epoch in float32); ready for full run |
-| 4 | Attention visualisation | ⏳ Not started |
+| 3 | Fine-tune on Stanford Dogs (≥75%) | 🔧 In progress — 5-epoch run underway (~1.3h/epoch in float32 + lazy loading) |
+| 4 | Attention visualisation | 🔧 Core module done (`src/visualize.py`: rollout, per-head maps, bbox focus, confusion matrix); notebook pending |
 
 ## Setup
 
