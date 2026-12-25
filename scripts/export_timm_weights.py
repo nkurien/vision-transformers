@@ -218,7 +218,7 @@ def _validate(
     print(f"  Logit mean abs error    : {mae:.6f}")
     print(f"  Logit max abs error     : {max_diff:.6f}")
     print(f"  Top-1 ImageNet class    : timm={timm_top1}  ours={our_top1}")
-    print("  Note: residual gap comes from tanh-approx GELU vs timm's exact erf GELU.")
+    print("  Note: tiny residual reflects float32 accumulation order and A&S erf precision (~1.5e-7).")
     if sim > 0.999 and timm_top1 == our_top1:
         print("  [PASS] logits and top-1 prediction match timm closely")
     elif sim > 0.99:

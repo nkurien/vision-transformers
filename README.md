@@ -2,18 +2,18 @@
 
 A Vision Transformer (ViT) written from scratch in pure NumPy. No PyTorch, no TensorFlow, no autograd. Built to understand every forward pass and gradient, and put to work classifying cute dogs across 120 breeds.
 
-**Live demo:** [whichdog.nathankurien.com](https://whichdog.nathankurien.com) (runs this exact pure-NumPy model on Google Cloud Run with live attention maps).
+**Live demo:** [whichdog.nathankurien.com](https://whichdog.nathankurien.com) (runs this exact pure-NumPy model on Google Cloud Run with live attention maps, ~250 ms/photo on CPU).
 
-## Verification & results
+## Results
 
-- **Gradient checks:** all 23 parameter tensors pass central finite differences (`max rel error < 3e-7`, run in `float64` on a 2-layer `16×16, D=8` ViT in `tests/test_vit.py`).
-- **Parity with PyTorch/`timm`:** `0.99997` logit cosine similarity (`max abs diff 0.024`, `MAE 0.0043`, `0.0` input diff) on real images after exporting `vit_base_patch16_224`. The residual is purely our tanh-approximated GELU vs. `timm`'s exact `erf` GELU (`LayerNorm eps=1e-6` matches; swapping in `erf` GELU drops `max abs diff` to `2.1e-5`, `cos = 1.000000`).
-- **Training-loop sanity check (MNIST, ViT-Small from scratch):** converges to `98.58%` val accuracy (epoch 37) from random init.
-- **Stanford Dogs (120 breeds, ViT-Base fine-tuned):** `89.39%` best val accuracy (`val_loss = 0.3786`, epoch 5, ~250 ms/photo on CPU) on a custom 80/20 per-class split (`16,508` train / `4,072` val, no separate test set; not the official 12k/8.58k split). **Caveat:** Stanford Dogs was built from ImageNet-1k and `timm`'s pretrained weights were trained on ImageNet, so the frozen backbone has already seen these breeds and likely many of these photos. This number validates pure-NumPy weight transfer and partial fine-tuning from a fresh random head, not held-out benchmark generalisation.
+- **Gradient checks:** all 40 parameter tensors in a 2-layer `float64` ViT pass central finite differences (`rtol=1e-4, atol=1e-8`, `tests/test_vit.py`).
+- **Parity with PyTorch/`timm`:** `1.000000` logit cosine similarity (`max abs diff 2.1e-5`, `MAE 3e-6`, `0.0` input diff) on real images after exporting `vit_base_patch16_224`.
+- **MNIST sanity check:** ViT-Small trained from random init converges to `98.58%` val accuracy (epoch 37), confirming the training loop works end to end.
+- **Stanford Dogs (120 breeds):** `89.39%` best val accuracy (`val_loss = 0.3786`, epoch 5, custom 80/20 split). Because Stanford Dogs comes from ImageNet-1k and `timm`'s weights were pretrained on ImageNet, this validates pure-NumPy transfer and fine-tuning from a fresh head rather than held-out benchmark generalisation.
 
 ## Under the hood
 
-Every layer (patch projection, pre-norm blocks, GELU, LayerNorm, multi-head self-attention, AdamW, and attention rollout) is hand-derived in `float32` NumPy.
+Every layer (patch projection, pre-norm blocks, exact `erf` GELU, LayerNorm with `eps=1e-6`, multi-head self-attention, AdamW, and attention rollout) is hand-derived in `float32` NumPy.
 
 **Self-attention and softmax backward** (`src/attention.py`):
 
@@ -41,7 +41,7 @@ $$
 
 ### Transfer learning details (Stanford Dogs)
 
-With ~137 training images per breed (~171 total), training ViT-Base from scratch won't converge, so `vit_base_patch16_224` weights are exported once from `timm` (splitting fused `(3D, D)` QKV into `W_q, W_k, W_v` and transposing linear layers). Input embeddings (`patch_embed`, `cls_token`, `pos_embed`) and the first 8 of 12 blocks stay frozen, disabling dropout inside them and stopping `backward()` at block 8. Combined with end-to-end `float32` and lazy per-batch JPEG loading (`<10 MB` RAM for the data loader vs. ~12 GB eager arrays; model weights and activations use ~500 MB), epochs drop from ~5 hours to ~1.3 hours on CPU.
+We use a custom 80/20 per-class split (`16,508` train / `4,072` val, ~137 train images per breed, no separate held-out test set; not the official 12k/8.58k split). Pretrained `vit_base_patch16_224` weights are exported once from `timm` (splitting fused `(3D, D)` QKV into `W_q, W_k, W_v` and transposing linear layers). Input embeddings (`patch_embed`, `cls_token`, `pos_embed`) and the first 8 of 12 blocks stay frozen, disabling dropout inside them and stopping `backward()` at block 8. Combined with end-to-end `float32` and lazy per-batch JPEG loading (`<10 MB` for the data loader vs. ~12 GB eager arrays; measured peak RSS is ~530 MB for single-image inference and ~3.5 GB for batch-16 training), epochs drop from ~5 hours to ~1.3 hours on CPU.
 
 | Model | Image | Patches | Embed | Layers | Heads | MLP |
 |---|---|---|---|---|---|---|

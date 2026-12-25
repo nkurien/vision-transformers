@@ -42,18 +42,32 @@ class LayerNorm:
         return grad_x
 
 
-_SQRT_2_OVER_PI = math.sqrt(2.0 / math.pi)
+_INV_SQRT2 = 1.0 / math.sqrt(2.0)
+_INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
+_ERF_F64 = np.vectorize(math.erf, otypes=[np.float64])
+
+
+def _erf(z: np.ndarray) -> np.ndarray:
+    """Error function in pure NumPy: A&S 7.1.26 (1.5e-7 max err) for float32, exact libm erf for float64."""
+    if z.dtype == np.float64:
+        return _ERF_F64(z)
+    sign = np.sign(z)
+    a = np.abs(z)
+    t = 1.0 / (1.0 + 0.3275911 * a)
+    poly = (
+        ((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t
+        + 0.254829592
+    ) * t
+    return sign * (1.0 - poly * np.exp(-a * a))
 
 
 def gelu(x: np.ndarray) -> np.ndarray:
-    # Tanh approximation (Hendrycks & Gimpel, 2016); preserves input dtype
-    return 0.5 * x * (1.0 + np.tanh(_SQRT_2_OVER_PI * (x + 0.044715 * x**3)))
+    # Exact erf GELU matching PyTorch/timm nn.GELU(approximate='none'); preserves input dtype
+    return 0.5 * x * (1.0 + _erf(x * _INV_SQRT2))
 
 
 def _gelu_grad(x: np.ndarray) -> np.ndarray:
-    c = _SQRT_2_OVER_PI
-    t = np.tanh(c * (x + 0.044715 * x**3))
-    return 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t**2) * c * (1.0 + 3.0 * 0.044715 * x**2)
+    return 0.5 * (1.0 + _erf(x * _INV_SQRT2)) + x * _INV_SQRT_2PI * np.exp(-0.5 * x * x)
 
 
 class ViTBlock:
