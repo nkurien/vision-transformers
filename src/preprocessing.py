@@ -146,38 +146,13 @@ def _load_image(
     return x.transpose(2, 0, 1)                               # (3, H, W)
 
 
-def load_dogs(
-    data_dir: str = "data/dogs/Images",
-    img_size: int = 224,
+def _split_dogs_paths(
+    data_dir: str,
     val_fraction: float = 0.2,
     seed: int = 0,
     max_per_class: int | None = None,
-    mean: tuple[float, float, float] | np.ndarray = _VIT_MEAN,
-    std: tuple[float, float, float] | np.ndarray = _VIT_STD,
-    crop_pct: float = 0.9,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    """Load Stanford Dogs from a folder-per-breed directory tree.
-
-    Expected layout: data_dir/{breed_folder}/{image}.jpg
-
-    Args:
-        data_dir:       Root of the Images directory.
-        img_size:       Output crop size (square). Default 224 for ViT-Base.
-        val_fraction:   Fraction of each class held out for validation.
-        seed:           RNG seed for the per-class shuffle.
-        max_per_class:  Cap images per class. Useful during development to
-                        avoid loading the full dataset into memory at once.
-        mean:           Per-channel normalisation mean (default 0.5 for timm ViT).
-        std:            Per-channel normalisation std  (default 0.5 for timm ViT).
-        crop_pct:       Center-crop ratio before cropping to img_size (default 0.9).
-
-    Returns:
-        X_train: (N_train, 3, img_size, img_size) float32
-        y_train: (N_train,) int32
-        X_val:   (N_val,   3, img_size, img_size) float32
-        y_val:   (N_val,)   int32
-        class_names: sorted list of breed folder names (index == label int)
-    """
+) -> tuple[list[str], np.ndarray, list[str], np.ndarray, list[str]]:
+    """Scan data_dir/{breed}/*.jpg and return deterministic per-class train/val splits."""
     if not os.path.isdir(data_dir):
         raise FileNotFoundError(
             f"Dogs data not found at '{data_dir}'. "
@@ -191,13 +166,13 @@ def load_dogs(
     if not class_names:
         raise ValueError(f"No subdirectories found in '{data_dir}'.")
 
-    rng        = np.random.default_rng(seed)
-    X_train_list, y_train_list = [], []
-    X_val_list,   y_val_list   = [], []
+    rng = np.random.default_rng(seed)
+    train_paths, y_train_list = [], []
+    val_paths,   y_val_list   = [], []
 
     for label, cls in enumerate(class_names):
         cls_dir = os.path.join(data_dir, cls)
-        paths   = sorted(
+        paths = sorted(
             os.path.join(cls_dir, f)
             for f in os.listdir(cls_dir)
             if f.lower().endswith((".jpg", ".jpeg", ".png"))
@@ -213,25 +188,122 @@ def load_dogs(
             n_val = max(1, int(len(paths) * val_fraction))
         else:
             n_val = 0
-        val_p   = paths[:n_val]
-        train_p = paths[n_val:]
 
-        for p in train_p:
-            X_train_list.append(_load_image(p, img_size, mean=mean, std=std, crop_pct=crop_pct))
-            y_train_list.append(label)
+        val_paths.extend(paths[:n_val])
+        y_val_list.extend([label] * n_val)
+        train_paths.extend(paths[n_val:])
+        y_train_list.extend([label] * (len(paths) - n_val))
 
-        for p in val_p:
-            X_val_list.append(_load_image(p, img_size, mean=mean, std=std, crop_pct=crop_pct))
-            y_val_list.append(label)
+    return (
+        train_paths,
+        np.array(y_train_list, dtype=np.int32),
+        val_paths,
+        np.array(y_val_list, dtype=np.int32),
+        class_names,
+    )
 
-    X_train = np.stack(X_train_list).astype(np.float32)
-    y_train = np.array(y_train_list, dtype=np.int32)
-    if X_val_list:
-        X_val = np.stack(X_val_list).astype(np.float32)
-        y_val = np.array(y_val_list, dtype=np.int32)
-    else:
-        X_val = np.empty((0, 3, img_size, img_size), dtype=np.float32)
-        y_val = np.empty((0,), dtype=np.int32)
+
+class LazyImageDataset:
+    """Array-like image dataset that decodes and preprocesses mini-batches on demand.
+
+    Avoids holding the full ~12 GB float32 Stanford Dogs tensor in RAM on 16 GB machines
+    while keeping the same indexing interface (`.shape`, `len()`, slice/fancy indexing)
+    expected by `train_one_epoch` and `validate`.
+    """
+
+    def __init__(
+        self,
+        paths: list[str],
+        img_size: int = 224,
+        mean: tuple[float, float, float] | np.ndarray = _VIT_MEAN,
+        std: tuple[float, float, float] | np.ndarray = _VIT_STD,
+        crop_pct: float = 0.9,
+    ):
+        self.paths    = list(paths)
+        self.img_size = img_size
+        self.mean     = mean
+        self.std      = std
+        self.crop_pct = crop_pct
+        self.dtype    = np.float32
+
+    @property
+    def shape(self) -> tuple[int, int, int, int]:
+        return (len(self.paths), 3, self.img_size, self.img_size)
+
+    def __len__(self) -> int:
+        return len(self.paths)
+
+    def __getitem__(self, idx) -> np.ndarray:
+        if isinstance(idx, (int, np.integer)):
+            return _load_image(
+                self.paths[int(idx)], self.img_size,
+                mean=self.mean, std=self.std, crop_pct=self.crop_pct,
+            )
+        if isinstance(idx, slice):
+            selected = self.paths[idx]
+        else:
+            selected = [self.paths[int(i)] for i in idx]
+        if not selected:
+            return np.empty((0, 3, self.img_size, self.img_size), dtype=np.float32)
+        out = np.empty((len(selected), 3, self.img_size, self.img_size), dtype=np.float32)
+        for i, p in enumerate(selected):
+            out[i] = _load_image(
+                p, self.img_size,
+                mean=self.mean, std=self.std, crop_pct=self.crop_pct,
+            )
+        return out
+
+
+def load_dogs_lazy(
+    data_dir: str = "data/dogs/Images",
+    img_size: int = 224,
+    val_fraction: float = 0.2,
+    seed: int = 0,
+    max_per_class: int | None = None,
+    mean: tuple[float, float, float] | np.ndarray = _VIT_MEAN,
+    std: tuple[float, float, float] | np.ndarray = _VIT_STD,
+    crop_pct: float = 0.9,
+) -> tuple[LazyImageDataset, np.ndarray, LazyImageDataset, np.ndarray, list[str]]:
+    """Return lazy-loaded train/val datasets for Stanford Dogs using <10 MB RAM."""
+    train_paths, y_train, val_paths, y_val, class_names = _split_dogs_paths(
+        data_dir=data_dir,
+        val_fraction=val_fraction,
+        seed=seed,
+        max_per_class=max_per_class,
+    )
+    X_train = LazyImageDataset(train_paths, img_size=img_size, mean=mean, std=std, crop_pct=crop_pct)
+    X_val   = LazyImageDataset(val_paths,   img_size=img_size, mean=mean, std=std, crop_pct=crop_pct)
+    return X_train, y_train, X_val, y_val, class_names
+
+
+def load_dogs(
+    data_dir: str = "data/dogs/Images",
+    img_size: int = 224,
+    val_fraction: float = 0.2,
+    seed: int = 0,
+    max_per_class: int | None = None,
+    mean: tuple[float, float, float] | np.ndarray = _VIT_MEAN,
+    std: tuple[float, float, float] | np.ndarray = _VIT_STD,
+    crop_pct: float = 0.9,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """Load Stanford Dogs from a folder-per-breed directory tree into memory.
+
+    Expected layout: data_dir/{breed_folder}/{image}.jpg
+    For full-dataset training on 16 GB machines, prefer `load_dogs_lazy`.
+    """
+    train_paths, y_train, val_paths, y_val, class_names = _split_dogs_paths(
+        data_dir=data_dir,
+        val_fraction=val_fraction,
+        seed=seed,
+        max_per_class=max_per_class,
+    )
+    X_train = np.empty((len(train_paths), 3, img_size, img_size), dtype=np.float32)
+    for i, p in enumerate(train_paths):
+        X_train[i] = _load_image(p, img_size, mean=mean, std=std, crop_pct=crop_pct)
+
+    X_val = np.empty((len(val_paths), 3, img_size, img_size), dtype=np.float32)
+    for i, p in enumerate(val_paths):
+        X_val[i] = _load_image(p, img_size, mean=mean, std=std, crop_pct=crop_pct)
 
     return X_train, y_train, X_val, y_val, class_names
 

@@ -34,7 +34,7 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from preprocessing import augment_batch, load_dogs
+from preprocessing import augment_batch, load_dogs_lazy
 from train import load_weights, train, validate
 from vit import VisionTransformer
 
@@ -78,8 +78,8 @@ def main(argv: list[str] | None = None):
     epochs     = args.epochs     if args.epochs     is not None else tcfg["epochs"]
     batch_size = args.batch_size if args.batch_size is not None else tcfg["batch_size"]
 
-    print("Loading Stanford Dogs...")
-    X_train, y_train, X_val, y_val, class_names = load_dogs(
+    print("Indexing Stanford Dogs (lazy per-batch loading)...")
+    X_train, y_train, X_val, y_val, class_names = load_dogs_lazy(
         data_dir=args.data_dir,
         img_size=mcfg["img_size"],
         max_per_class=args.max_per_class,

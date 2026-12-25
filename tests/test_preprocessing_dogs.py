@@ -15,6 +15,7 @@ from preprocessing import (
     center_crop,
     extract_patches,
     load_dogs,
+    load_dogs_lazy,
 )
 from vit import VisionTransformer
 
@@ -164,6 +165,27 @@ def test_extract_patches_matches_vit_internal():
 
     # Act / Assert
     np.testing.assert_array_equal(extract_patches(x, 8), vit._extract_patches(x))
+
+
+def test_load_dogs_lazy_matches_eager_load(tmp_path):
+    # Arrange
+    root = str(tmp_path / "Images")
+    _make_dataset(root, ["breed_a", "breed_b"], images_per_class=5, img_h=24, img_w=32)
+
+    # Act
+    X_tr_e, y_tr_e, X_va_e, y_va_e, cls_e = load_dogs(root, img_size=16, val_fraction=0.2, seed=0)
+    X_tr_l, y_tr_l, X_va_l, y_va_l, cls_l = load_dogs_lazy(root, img_size=16, val_fraction=0.2, seed=0)
+
+    # Assert — identical splits, shapes, slice indexing, and fancy indexing
+    assert cls_l == cls_e
+    assert X_tr_l.shape == X_tr_e.shape
+    assert X_va_l.shape == X_va_e.shape
+    np.testing.assert_array_equal(y_tr_l, y_tr_e)
+    np.testing.assert_array_equal(y_va_l, y_va_e)
+    np.testing.assert_array_equal(X_tr_l[0:4], X_tr_e[0:4])
+    idx = np.array([3, 0, 5, 1])
+    np.testing.assert_array_equal(X_tr_l[idx], X_tr_e[idx])
+    np.testing.assert_array_equal(X_va_l[:], X_va_e[:])
 
 
 # ---------------------------------------------------------------------------
