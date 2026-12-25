@@ -2,6 +2,8 @@
 
 A Vision Transformer (ViT) written from scratch in pure NumPy. No PyTorch, no TensorFlow, no autograd. Built to understand every forward pass and gradient, and put to work classifying cute dogs across 120 breeds.
 
+**Live demo:** [whichdog.nathankurien.com](https://whichdog.nathankurien.com) (runs this exact pure-NumPy model on Google Cloud Run with live attention maps).
+
 ## Results
 
 - **MNIST (from scratch, ViT-Small):** `98.58%` val accuracy (epoch 37)
