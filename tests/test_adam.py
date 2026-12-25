@@ -142,3 +142,24 @@ def test_multiple_params_all_updated(shapes):
     # Assert
     for (w, _), orig in zip(params, originals):
         assert not np.allclose(w, orig)
+
+
+@pytest.mark.parametrize("apply_decay,should_shrink", [
+    (True,  True),
+    (False, False),
+])
+def test_per_param_weight_decay_flag(apply_decay, should_shrink):
+    # Arrange — zero gradient so only decoupled decay could move w
+    w = np.array([2.0, -3.0], dtype=float)
+    g = np.zeros_like(w)
+    w_before = w.copy()
+    opt = Adam([(w, g, apply_decay)], lr=1e-2, weight_decay=0.1)
+
+    # Act
+    opt.step(t=1)
+
+    # Assert
+    if should_shrink:
+        np.testing.assert_allclose(w, w_before * (1.0 - 1e-2 * 0.1))
+    else:
+        np.testing.assert_array_equal(w, w_before)

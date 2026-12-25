@@ -93,6 +93,7 @@ class ViTBlock:
         self.W2 = np.random.randn(mlp_dim,  embed_dim) * s2
         self.b2 = np.zeros(embed_dim)
 
+        self.frozen: bool = False
         self.cache: dict = {}
 
     def _drop(
@@ -112,11 +113,14 @@ class ViTBlock:
         return grad * mask / (1.0 - self.dropout)
 
     def forward(self, x: np.ndarray, training: bool = True) -> np.ndarray:
+        # Disable dropout inside frozen pretrained blocks so features stay deterministic
+        effective_training = training and not getattr(self, "frozen", False)
+
         # --- Attention sub-layer ---
         x_in    = x
         x_norm1 = self.norm1.forward(x)
         attn_out, attn_weights = self.attn.forward(x_norm1, x_norm1, x_norm1)
-        attn_out, drop_mask1 = self._drop(attn_out, training)
+        attn_out, drop_mask1 = self._drop(attn_out, effective_training)
         x = x_in + attn_out
 
         # --- MLP sub-layer ---
@@ -124,9 +128,9 @@ class ViTBlock:
         x_norm2      = self.norm2.forward(x)
         h            = x_norm2 @ self.W1 + self.b1   # (B, N, mlp_dim)
         h_act        = gelu(h)
-        h_drop, drop_mask2 = self._drop(h_act, training)
+        h_drop, drop_mask2 = self._drop(h_act, effective_training)
         mlp_out      = h_drop @ self.W2 + self.b2    # (B, N, embed_dim)
-        mlp_out, drop_mask3 = self._drop(mlp_out, training)
+        mlp_out, drop_mask3 = self._drop(mlp_out, effective_training)
         x = x_after_attn + mlp_out
 
         self.cache = dict(
@@ -162,7 +166,7 @@ class ViTBlock:
         B, N, D = grad_output.shape
 
         # 1. Second residual: x_out = x_after_attn + mlp_dropped
-        d_x_after_attn = grad_output          # identity branch
+        d_x_after_attn = grad_output.copy()   # identity branch (avoid mutating caller)
         d_mlp_dropped  = grad_output
 
         # 2. MLP path (reverse)
@@ -190,7 +194,7 @@ class ViTBlock:
         d_x_after_attn += self.norm2.backward(d_x_norm2)
 
         # 3. First residual: x_after_attn = x_in + attn_dropped
-        d_x_in       = d_x_after_attn   # identity branch
+        d_x_in         = d_x_after_attn.copy()  # identity branch
         d_attn_dropped = d_x_after_attn
 
         # 4. Attention path (reverse)
@@ -241,7 +245,7 @@ class TransformerEncoder:
             x = block.forward(x, training=training)
         return x
 
-    def backward(self, grad_output: np.ndarray) -> np.ndarray:
-        for block in reversed(self.blocks):
+    def backward(self, grad_output: np.ndarray, stop_idx: int = 0) -> np.ndarray:
+        for block in reversed(self.blocks[stop_idx:]):
             grad_output = block.backward(grad_output)
         return grad_output

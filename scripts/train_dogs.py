@@ -76,8 +76,8 @@ def main():
 
     freeze_until = tcfg["freeze_until"]
     model.freeze_layers(until=freeze_until)
-    n_frozen = len(model.encoder.blocks) - abs(freeze_until)
-    print(f"Frozen {n_frozen}/{len(model.encoder.blocks)} transformer blocks")
+    n_frozen = sum(getattr(b, "frozen", False) for b in model.encoder.blocks)
+    print(f"Frozen {n_frozen}/{len(model.encoder.blocks)} transformer blocks (embeddings frozen: {model.embeddings_frozen})")
 
     print(f"Training for {epochs} epochs  |  batch {batch_size}  |  lr {tcfg['lr']:.1e}")
     history = train(

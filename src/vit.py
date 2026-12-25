@@ -71,6 +71,7 @@ class VisionTransformer:
         self.head_W   = np.random.randn(embed_dim, num_classes) * head_scale
         self.head_b   = np.zeros(num_classes)
 
+        self.embeddings_frozen: bool = False
         self._cache: dict = {}
 
     # ------------------------------------------------------------------
@@ -110,37 +111,45 @@ class VisionTransformer:
         cls_norm = self.norm.forward(cls_out)            # (B, embed_dim)
         logits   = cls_norm @ self.head_W + self.head_b  # (B, num_classes)
 
-        self._cache = dict(patches=patches, cls_out=cls_out, cls_norm=cls_norm)
+        self._cache = dict(patches=patches, cls_norm=cls_norm)
         return logits
 
     def freeze_layers(self, until: int) -> None:
-        """Freeze all transformer blocks except the last abs(until).
+        """Freeze early transformer blocks and input embeddings for fine-tuning.
 
-        Example: freeze_layers(until=-4) freezes all but the last 4 blocks
-        and leaves the classification head always trainable.
+        Args:
+            until: If negative (e.g. -4), freeze all blocks except the last abs(until).
+                   If non-negative (e.g. 8), freeze the first `until` blocks (0 unfreezes all).
+                   When any block is frozen, patch_embed, patch_embed_bias, cls_token, and
+                   pos_embed are also frozen so early representations stay aligned with the
+                   frozen blocks and backward() can stop at the first trainable block.
         """
-        n     = abs(until)
         total = len(self.encoder.blocks)
+        if until < 0:
+            n_frozen = max(total + until, 0)
+        else:
+            n_frozen = min(until, total)
         for i, block in enumerate(self.encoder.blocks):
-            block.frozen = i < (total - n)
+            block.frozen = i < n_frozen
+        self.embeddings_frozen = n_frozen > 0
 
     def backward(self, grad_logits: np.ndarray) -> None:
-        """Backpropagate from logits to all learnable parameters.
+        """Backpropagate from logits to all trainable parameters.
 
         Args:
             grad_logits: (B, num_classes) — gradient w.r.t. forward logits output.
 
         Stores on self:
-            grad_head_W        (embed_dim, num_classes)
-            grad_head_b        (num_classes,)
-            grad_cls_token     (1, 1, embed_dim)
-            grad_pos_encoding  (1, num_patches+1, embed_dim)
-            grad_patch_embed   (patch_dim, embed_dim)
+            grad_head_W            (embed_dim, num_classes)
+            grad_head_b            (num_classes,)
+            grad_cls_token         (1, 1, embed_dim)       — skipped if embeddings_frozen
+            grad_pos_encoding      (1, num_patches+1, D)   — skipped if embeddings_frozen
+            grad_patch_embed       (patch_dim, embed_dim)  — skipped if embeddings_frozen
+            grad_patch_embed_bias  (embed_dim,)            — skipped if embeddings_frozen
         Block / attention weight gradients are stored on their respective modules.
         """
         assert self._cache, "forward() must be called before backward()"
         patches  = self._cache["patches"]   # (B, num_patches, patch_dim)
-        cls_out  = self._cache["cls_out"]   # (B, embed_dim)
         cls_norm = self._cache["cls_norm"]  # (B, embed_dim)
 
         B          = grad_logits.shape[0]
@@ -156,11 +165,19 @@ class VisionTransformer:
 
         # 2. CLS extraction: cls_out = tokens[:, 0]
         #    Route gradient back to position 0; all other positions get zero.
-        num_tokens       = self.pos_embed.shape[1]
-        grad_tokens      = np.zeros((B, num_tokens, self.embed_dim))
+        num_tokens        = self.pos_embed.shape[1]
+        grad_tokens       = np.zeros((B, num_tokens, self.embed_dim), dtype=grad_cls_out.dtype)
         grad_tokens[:, 0] = grad_cls_out
 
-        # 3. TransformerEncoder
+        # 3. TransformerEncoder — stop at first trainable block when embeddings are frozen
+        if self.embeddings_frozen:
+            first_trainable = next(
+                (i for i, b in enumerate(self.encoder.blocks) if not getattr(b, "frozen", False)),
+                len(self.encoder.blocks),
+            )
+            self.encoder.backward(grad_tokens, stop_idx=first_trainable)
+            return
+
         grad_tokens = self.encoder.backward(grad_tokens)     # (B, num_tokens, embed_dim)
 
         # 4. Positional encoding (addition — grad flows straight through)

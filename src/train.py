@@ -32,47 +32,53 @@ def _cross_entropy(logits: np.ndarray, y: np.ndarray) -> tuple[float, np.ndarray
 
 
 def _get_params(model) -> list:
-    """Return (weight, grad) pairs for all trainable (non-frozen) parameters.
+    """Return (weight, grad, apply_decay) tuples for all trainable parameters.
 
+    1D parameters (biases, LayerNorm gamma/beta) and token/positional embeddings
+    are excluded from decoupled weight decay (standard ViT / AdamW practice).
     Safe to call before the first backward pass — missing grad attributes fall
     back to zero arrays so Adam can be initialised from this list.
     """
-    def p(w, attr, obj=None):
+    def p(w, attr, obj=None, decay: bool = True):
         obj = model if obj is None else obj
-        return (w, getattr(obj, attr, np.zeros_like(w)))
+        return (w, getattr(obj, attr, np.zeros_like(w)), decay)
 
     pairs = [
-        p(model.head_W,      "grad_head_W"),
-        p(model.head_b,      "grad_head_b"),
-        p(model.norm.gamma,  "grad_gamma", model.norm),
-        p(model.norm.beta,   "grad_beta",  model.norm),
-        p(model.patch_embed,      "grad_patch_embed"),
-        p(model.patch_embed_bias, "grad_patch_embed_bias"),
-        p(model.cls_token,   "grad_cls_token"),
-        p(model.pos_embed,   "grad_pos_encoding"),
+        p(model.head_W,      "grad_head_W", decay=True),
+        p(model.head_b,      "grad_head_b", decay=False),
+        p(model.norm.gamma,  "grad_gamma", model.norm, decay=False),
+        p(model.norm.beta,   "grad_beta",  model.norm, decay=False),
     ]
+
+    if not getattr(model, "embeddings_frozen", False):
+        pairs += [
+            p(model.patch_embed,      "grad_patch_embed",      decay=True),
+            p(model.patch_embed_bias, "grad_patch_embed_bias", decay=False),
+            p(model.cls_token,        "grad_cls_token",        decay=False),
+            p(model.pos_embed,        "grad_pos_encoding",     decay=False),
+        ]
 
     for block in model.encoder.blocks:
         if getattr(block, "frozen", False):
             continue
         a = block.attn
         pairs += [
-            p(block.norm1.gamma, "grad_gamma", block.norm1),
-            p(block.norm1.beta,  "grad_beta",  block.norm1),
-            p(a.W_q, "grad_W_q", a),
-            p(a.b_q, "grad_b_q", a),
-            p(a.W_k, "grad_W_k", a),
-            p(a.b_k, "grad_b_k", a),
-            p(a.W_v, "grad_W_v", a),
-            p(a.b_v, "grad_b_v", a),
-            p(a.W_o, "grad_W_o", a),
-            p(a.b_o, "grad_b_o", a),
-            p(block.norm2.gamma, "grad_gamma", block.norm2),
-            p(block.norm2.beta,  "grad_beta",  block.norm2),
-            p(block.W1, "grad_W1", block),
-            p(block.b1, "grad_b1", block),
-            p(block.W2, "grad_W2", block),
-            p(block.b2, "grad_b2", block),
+            p(block.norm1.gamma, "grad_gamma", block.norm1, decay=False),
+            p(block.norm1.beta,  "grad_beta",  block.norm1, decay=False),
+            p(a.W_q, "grad_W_q", a, decay=True),
+            p(a.b_q, "grad_b_q", a, decay=False),
+            p(a.W_k, "grad_W_k", a, decay=True),
+            p(a.b_k, "grad_b_k", a, decay=False),
+            p(a.W_v, "grad_W_v", a, decay=True),
+            p(a.b_v, "grad_b_v", a, decay=False),
+            p(a.W_o, "grad_W_o", a, decay=True),
+            p(a.b_o, "grad_b_o", a, decay=False),
+            p(block.norm2.gamma, "grad_gamma", block.norm2, decay=False),
+            p(block.norm2.beta,  "grad_beta",  block.norm2, decay=False),
+            p(block.W1, "grad_W1", block, decay=True),
+            p(block.b1, "grad_b1", block, decay=False),
+            p(block.W2, "grad_W2", block, decay=True),
+            p(block.b2, "grad_b2", block, decay=False),
         ]
 
     return pairs
@@ -213,8 +219,8 @@ class Adam:
         self.beta2        = beta2
         self.eps          = eps
         self.weight_decay = weight_decay
-        self.m = [np.zeros_like(w) for w, _ in params]
-        self.v = [np.zeros_like(w) for w, _ in params]
+        self.m = [np.zeros_like(entry[0]) for entry in params]
+        self.v = [np.zeros_like(entry[0]) for entry in params]
 
     def step(self, t: int) -> None:
         """Update all weights in-place.
@@ -222,12 +228,18 @@ class Adam:
         Args:
             t: Current step (1-indexed); used for bias correction.
         """
-        lr_t = self.lr * np.sqrt(1.0 - self.beta2 ** t) / (1.0 - self.beta1 ** t)
-        for i, (w, g) in enumerate(self.params):
+        lr_t = self.lr * math.sqrt(1.0 - self.beta2 ** t) / (1.0 - self.beta1 ** t)
+        for i, entry in enumerate(self.params):
+            if len(entry) == 3:
+                w, g, apply_decay = entry
+            else:
+                w, g = entry
+                apply_decay = True
             self.m[i]  = self.beta1 * self.m[i] + (1.0 - self.beta1) * g
             self.v[i]  = self.beta2 * self.v[i] + (1.0 - self.beta2) * g ** 2
             # decoupled weight decay (AdamW): applied directly to weights, not via gradient
-            w *= 1.0 - self.lr * self.weight_decay
+            if apply_decay and self.weight_decay:
+                w *= 1.0 - self.lr * self.weight_decay
             w -= lr_t * self.m[i] / (np.sqrt(self.v[i]) + self.eps)
 
 
