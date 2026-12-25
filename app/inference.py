@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import gc
 import io
 import json
 import math
@@ -119,10 +120,10 @@ def _softmax_1d(logits: np.ndarray) -> np.ndarray:
     return exp_s / exp_s.sum()
 
 
-def _ensure_weights_file(model_path: str, model_url: str | None) -> str:
-    """Return local weights path, downloading from model_url into model_path if missing."""
+def _ensure_weights_file(model_path: str, model_url: str | None) -> tuple[str, bool]:
+    """Return (local_path, downloaded_flag), streaming from model_url if missing."""
     if os.path.isfile(model_path):
-        return model_path
+        return model_path, False
     if not model_url:
         raise FileNotFoundError(
             f"Model weights not found at '{model_path}'. "
@@ -132,9 +133,18 @@ def _ensure_weights_file(model_path: str, model_url: str | None) -> str:
     if parent:
         os.makedirs(parent, exist_ok=True)
     tmp_path = model_path + ".downloading"
-    urllib.request.urlretrieve(model_url, tmp_path)
+    req = urllib.request.Request(
+        model_url,
+        headers={"User-Agent": "Mozilla/5.0 (compatible; vit-dog-breeds/1.0)"},
+    )
+    with urllib.request.urlopen(req, timeout=90) as resp, open(tmp_path, "wb") as out:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
     os.replace(tmp_path, model_path)
-    return model_path
+    return model_path, True
 
 
 class DogBreedPredictor:
@@ -191,8 +201,14 @@ class DogBreedPredictor:
             dropout=0.0,
         )
 
-        weights_file = _ensure_weights_file(model_path, model_url)
-        load_weights(model, weights_file, skip_head=False)
+        weights_file, downloaded = _ensure_weights_file(model_path, model_url)
+        try:
+            load_weights(model, weights_file, skip_head=False)
+        finally:
+            # On Cloud Run, /tmp is in-memory tmpfs — remove downloaded copy to free ~164 MB RAM
+            if downloaded and os.path.exists(weights_file):
+                os.remove(weights_file)
+            gc.collect()
 
         return cls(
             model=model,

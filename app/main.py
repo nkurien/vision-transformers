@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from threading import Lock
 
@@ -11,6 +12,7 @@ from fastapi.responses import FileResponse
 
 from app.inference import DogBreedPredictor
 
+logger = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB
 _STATIC_INDEX = os.path.join(os.path.dirname(__file__), "static", "index.html")
 
@@ -66,13 +68,23 @@ def create_app(predictor: DogBreedPredictor | None = None) -> FastAPI:
 
         try:
             pred = _get_predictor()
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Failed to load model")
+            raise HTTPException(
+                status_code=503,
+                detail=f"Model load failed ({type(exc).__name__}): {exc}",
+            ) from exc
 
         try:
             return pred.predict(data, top_k=top_k)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Inference failed")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Inference failed ({type(exc).__name__}): {exc}",
+            ) from exc
 
     return app
 
