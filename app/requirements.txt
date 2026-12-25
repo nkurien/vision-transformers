@@ -1,0 +1,7 @@
+numpy==2.4.4
+pillow
+pyyaml
+tqdm==4.67.3
+fastapi
+uvicorn
+python-multipart

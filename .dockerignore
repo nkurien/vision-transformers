@@ -1,0 +1,14 @@
+.git/
+.venv/
+.vscode/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.pyc
+data/
+weights/
+notebooks/
+tests/
+scripts/
+*.md
+.DS_Store
