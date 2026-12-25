@@ -62,7 +62,7 @@ def _erf(z: np.ndarray) -> np.ndarray:
 
 
 def gelu(x: np.ndarray) -> np.ndarray:
-    # Exact erf GELU matching PyTorch/timm nn.GELU(approximate='none'); preserves input dtype
+    # erf-based GELU matching PyTorch/timm nn.GELU(approximate='none'); preserves input dtype
     return 0.5 * x * (1.0 + _erf(x * _INV_SQRT2))
 
 

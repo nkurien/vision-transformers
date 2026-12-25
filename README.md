@@ -2,18 +2,18 @@
 
 A Vision Transformer (ViT) written from scratch in pure NumPy. No PyTorch, no TensorFlow, no autograd. Built to understand every forward pass and gradient, and put to work classifying cute dogs across 120 breeds.
 
-**Live demo:** [whichdog.nathankurien.com](https://whichdog.nathankurien.com) (runs this exact pure-NumPy model on Google Cloud Run with live attention maps, ~250 ms/photo on CPU).
+**Live demo:** [whichdog.nathankurien.com](https://whichdog.nathankurien.com) (runs this exact pure-NumPy model on Google Cloud Run with live attention maps, ~210 ms/photo on CPU).
 
 ## Results
 
 - **Gradient checks:** all 40 parameter tensors in a 2-layer `float64` ViT pass central finite differences (`rtol=1e-4, atol=1e-8`, `tests/test_vit.py`).
 - **Parity with PyTorch/`timm`:** `1.000000` logit cosine similarity (`max abs diff 2.1e-5`, `MAE 3e-6`, `0.0` input diff) on real images after exporting `vit_base_patch16_224`.
-- **MNIST sanity check:** ViT-Small trained from random init converges to `98.58%` val accuracy (epoch 37), confirming the training loop works end to end.
-- **Stanford Dogs (120 breeds):** `89.39%` best val accuracy (`val_loss = 0.3786`, epoch 5, custom 80/20 split). Because Stanford Dogs comes from ImageNet-1k and `timm`'s weights were pretrained on ImageNet, this validates pure-NumPy transfer and fine-tuning from a fresh head rather than held-out benchmark generalisation.
+- **MNIST sanity check:** ViT-Small trained from random init converges to `98.58%` val accuracy (epoch 37, original tanh-GELU run), confirming the training loop works end to end.
+- **Stanford Dogs (120 breeds):** `89.34%` val accuracy (`val_loss = 0.3788`, re-scored on epoch 5 weights with `erf`-based GELU; `89.39%` during tanh-GELU training; custom 80/20 split). Because Stanford Dogs comes from ImageNet-1k and `timm`'s weights were pretrained on ImageNet, this validates pure-NumPy transfer and fine-tuning from a fresh head rather than held-out benchmark generalisation.
 
 ## Under the hood
 
-Every layer (patch projection, pre-norm blocks, exact `erf` GELU, LayerNorm with `eps=1e-6`, multi-head self-attention, AdamW, and attention rollout) is hand-derived in `float32` NumPy.
+Every layer (patch projection, pre-norm blocks, `erf`-based GELU via Abramowitz-Stegun polynomial in `float32`, LayerNorm with `eps=1e-6`, multi-head self-attention, AdamW, and attention rollout) is hand-derived in pure NumPy (Python stdlib `math.erf` is only used for `float64` gradient checks).
 
 **Self-attention and softmax backward** (`src/attention.py`):
 
