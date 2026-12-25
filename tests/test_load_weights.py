@@ -22,8 +22,9 @@ def _make_model(cfg):
 
 def _randomise(model, rng):
     """Fill every weight with distinct random values so default-zero init can't mask errors."""
-    model.patch_embed[:] = rng.standard_normal(model.patch_embed.shape)
-    model.cls_token[:]   = rng.standard_normal(model.cls_token.shape)
+    model.patch_embed[:]      = rng.standard_normal(model.patch_embed.shape)
+    model.patch_embed_bias[:] = rng.standard_normal(model.patch_embed_bias.shape)
+    model.cls_token[:]        = rng.standard_normal(model.cls_token.shape)
     model.pos_embed[:]   = rng.standard_normal(model.pos_embed.shape)
     model.head_W[:]      = rng.standard_normal(model.head_W.shape)
     model.head_b[:]      = rng.standard_normal(model.head_b.shape)
@@ -52,7 +53,7 @@ def _state_dict(model):
     state = {
         "head_W":     model.head_W,  "head_b":     model.head_b,
         "norm_gamma": model.norm.gamma, "norm_beta": model.norm.beta,
-        "patch_embed": model.patch_embed,
+        "patch_embed": model.patch_embed, "patch_embed_bias": model.patch_embed_bias,
         "cls_token":  model.cls_token, "pos_embed": model.pos_embed,
     }
     for i, block in enumerate(model.encoder.blocks):
@@ -88,8 +89,9 @@ def test_load_weights_round_trip(cfg, tmp_path):
     load_weights(dst, path)
 
     # Assert
-    np.testing.assert_array_equal(dst.patch_embed,  src.patch_embed)
-    np.testing.assert_array_equal(dst.cls_token,    src.cls_token)
+    np.testing.assert_array_equal(dst.patch_embed,      src.patch_embed)
+    np.testing.assert_array_equal(dst.patch_embed_bias, src.patch_embed_bias)
+    np.testing.assert_array_equal(dst.cls_token,        src.cls_token)
     np.testing.assert_array_equal(dst.pos_embed,    src.pos_embed)
     np.testing.assert_array_equal(dst.head_W,       src.head_W)
     np.testing.assert_array_equal(dst.head_b,       src.head_b)

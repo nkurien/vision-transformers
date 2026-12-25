@@ -1,3 +1,4 @@
+import math
 import numpy as np
 from attention import MultiHeadAttention
 
@@ -8,9 +9,9 @@ class LayerNorm:
     gamma and beta are learnable; initialised to 1 and 0.
     """
 
-    def __init__(self, dim: int, eps: float = 1e-5):
-        self.gamma = np.ones(dim)
-        self.beta  = np.zeros(dim)
+    def __init__(self, dim: int, eps: float = 1e-6, dtype=np.float32):
+        self.gamma = np.ones(dim, dtype=dtype)
+        self.beta  = np.zeros(dim, dtype=dtype)
         self.eps   = eps
         self._cache: dict = {}
 
@@ -41,15 +42,18 @@ class LayerNorm:
         return grad_x
 
 
+_SQRT_2_OVER_PI = math.sqrt(2.0 / math.pi)
+
+
 def gelu(x: np.ndarray) -> np.ndarray:
-    # Tanh approximation (Hendrycks & Gimpel, 2016); matches transformers default
-    return 0.5 * x * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (x + 0.044715 * x**3)))
+    # Tanh approximation (Hendrycks & Gimpel, 2016); preserves input dtype
+    return 0.5 * x * (1.0 + np.tanh(_SQRT_2_OVER_PI * (x + 0.044715 * x**3)))
 
 
 def _gelu_grad(x: np.ndarray) -> np.ndarray:
-    c = np.sqrt(2.0 / np.pi)
+    c = _SQRT_2_OVER_PI
     t = np.tanh(c * (x + 0.044715 * x**3))
-    return 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t**2) * c * (1.0 + 3 * 0.044715 * x**2)
+    return 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t**2) * c * (1.0 + 3.0 * 0.044715 * x**2)
 
 
 class ViTBlock:
@@ -76,22 +80,23 @@ class ViTBlock:
         num_heads: int,
         mlp_dim: int,
         dropout: float = 0.0,
+        dtype=np.float32,
     ):
         self.dropout   = dropout
         self.embed_dim = embed_dim
         self.mlp_dim   = mlp_dim
 
-        self.norm1 = LayerNorm(embed_dim)
-        self.attn  = MultiHeadAttention(embed_dim, num_heads)
-        self.norm2 = LayerNorm(embed_dim)
+        self.norm1 = LayerNorm(embed_dim, dtype=dtype)
+        self.attn  = MultiHeadAttention(embed_dim, num_heads, dtype=dtype)
+        self.norm2 = LayerNorm(embed_dim, dtype=dtype)
 
         # MLP weights — scaled Xavier
-        s1 = np.sqrt(2.0 / (embed_dim + mlp_dim))
-        s2 = np.sqrt(2.0 / (mlp_dim   + embed_dim))
-        self.W1 = np.random.randn(embed_dim, mlp_dim)  * s1
-        self.b1 = np.zeros(mlp_dim)
-        self.W2 = np.random.randn(mlp_dim,  embed_dim) * s2
-        self.b2 = np.zeros(embed_dim)
+        s1 = math.sqrt(2.0 / (embed_dim + mlp_dim))
+        s2 = math.sqrt(2.0 / (mlp_dim   + embed_dim))
+        self.W1 = (np.random.randn(embed_dim, mlp_dim)  * s1).astype(dtype)
+        self.b1 = np.zeros(mlp_dim, dtype=dtype)
+        self.W2 = (np.random.randn(mlp_dim,  embed_dim) * s2).astype(dtype)
+        self.b2 = np.zeros(embed_dim, dtype=dtype)
 
         self.frozen: bool = False
         self.cache: dict = {}
@@ -234,9 +239,10 @@ class TransformerEncoder:
         mlp_dim: int,
         num_layers: int,
         dropout: float = 0.0,
+        dtype=np.float32,
     ):
         self.blocks = [
-            ViTBlock(embed_dim, num_heads, mlp_dim, dropout)
+            ViTBlock(embed_dim, num_heads, mlp_dim, dropout, dtype=dtype)
             for _ in range(num_layers)
         ]
 

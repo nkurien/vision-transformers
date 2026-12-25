@@ -53,10 +53,10 @@ def test_attention_weights_normalised(B, N, D, h):
 @pytest.mark.parametrize("B,N,D,h", GRAD_CONFIGS)
 def test_attention_gradients(B, N, D, h):
     """Numerical gradient check for W_q using finite differences (~30s)."""
-    # Arrange
+    # Arrange — finite differences require float64 precision
     rng = np.random.default_rng(2)
     eps = 1e-5
-    mha = MultiHeadAttention(embed_dim=D, num_heads=h)
+    mha = MultiHeadAttention(embed_dim=D, num_heads=h, dtype=np.float64)
     Q = rng.standard_normal((B, N, D))
     K = rng.standard_normal((B, N, D))
     V = rng.standard_normal((B, N, D))
@@ -82,3 +82,21 @@ def test_attention_gradients(B, N, D, h):
     scale = np.abs(dW_q_numerical) + np.abs(dW_q_analytical) + 1e-8
     max_rel_error = (abs_diff / scale).max()
     assert max_rel_error < 1e-4, f"max relative error {max_rel_error:.2e} exceeds 1e-4"
+
+
+def test_attention_mask_zeros_masked_keys():
+    # Arrange
+    rng = np.random.default_rng(3)
+    mha = MultiHeadAttention(embed_dim=16, num_heads=2)
+    X = rng.standard_normal((2, 5, 16)).astype(np.float32)
+    mask = np.zeros((2, 1, 1, 5), dtype=bool)
+    mask[:, :, :, -2:] = True
+
+    # Act
+    out, attn_weights = mha.forward(X, X, X, mask=mask)
+
+    # Assert
+    assert out.dtype == np.float32
+    assert attn_weights.dtype == np.float32
+    np.testing.assert_allclose(attn_weights[:, :, :, -2:], 0.0, atol=1e-6)
+    np.testing.assert_allclose(attn_weights.sum(axis=-1), 1.0, atol=1e-6)

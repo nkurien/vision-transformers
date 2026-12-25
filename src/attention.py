@@ -1,3 +1,4 @@
+import math
 import numpy as np
 
 
@@ -7,6 +8,7 @@ class MultiHeadAttention:
     Args:
         embed_dim: Total embedding dimension D.
         num_heads: Number of attention heads h. embed_dim must be divisible by num_heads.
+        dtype:     Parameter dtype (default np.float32; use np.float64 for finite-diff grad checks).
 
     Forward:
         Q, K, V: (B, N, D)
@@ -15,26 +17,27 @@ class MultiHeadAttention:
 
     Backward:
         grad_output: (B, N, D)
-        returns: weight_grads {dW_q, dW_k, dW_v, dW_o}, input_grads {dQ, dK, dV}
+        returns: weight_grads {dW_q, dW_k, dW_v, dW_o, db_q, db_k, db_v, db_o},
+                 input_grads  {dQ, dK, dV}
     """
 
-    def __init__(self, embed_dim: int, num_heads: int):
+    def __init__(self, embed_dim: int, num_heads: int, dtype=np.float32):
         assert embed_dim % num_heads == 0, "embed_dim must be divisible by num_heads"
         self.embed_dim = embed_dim
         self.num_heads = num_heads
         self.head_dim = embed_dim // num_heads
 
         # Scaled Xavier (Glorot) initialisation
-        scale = np.sqrt(2.0 / (embed_dim + embed_dim))
-        self.W_q = np.random.randn(embed_dim, embed_dim) * scale
-        self.W_k = np.random.randn(embed_dim, embed_dim) * scale
-        self.W_v = np.random.randn(embed_dim, embed_dim) * scale
-        self.W_o = np.random.randn(embed_dim, embed_dim) * scale
+        scale = math.sqrt(2.0 / (embed_dim + embed_dim))
+        self.W_q = (np.random.randn(embed_dim, embed_dim) * scale).astype(dtype)
+        self.W_k = (np.random.randn(embed_dim, embed_dim) * scale).astype(dtype)
+        self.W_v = (np.random.randn(embed_dim, embed_dim) * scale).astype(dtype)
+        self.W_o = (np.random.randn(embed_dim, embed_dim) * scale).astype(dtype)
 
-        self.b_q = np.zeros(embed_dim)
-        self.b_k = np.zeros(embed_dim)
-        self.b_v = np.zeros(embed_dim)
-        self.b_o = np.zeros(embed_dim)
+        self.b_q = np.zeros(embed_dim, dtype=dtype)
+        self.b_k = np.zeros(embed_dim, dtype=dtype)
+        self.b_v = np.zeros(embed_dim, dtype=dtype)
+        self.b_o = np.zeros(embed_dim, dtype=dtype)
 
         self._cache: dict | None = None
 
@@ -72,10 +75,10 @@ class MultiHeadAttention:
         v = v.reshape(B, N, h, d_k).transpose(0, 2, 1, 3)
 
         # Scaled dot-product scores: (B, h, N, N)
-        scores = q @ k.transpose(0, 1, 3, 2) / np.sqrt(d_k)
+        scores = q @ k.transpose(0, 1, 3, 2) / math.sqrt(d_k)
 
         if mask is not None:
-            scores = np.where(mask, -1e9, scores)
+            scores = np.where(mask, scores.dtype.type(-1e9), scores)
 
         # Softmax over key dimension (axis=-1)
         scores -= scores.max(axis=-1, keepdims=True)  # numerical stability
@@ -104,8 +107,8 @@ class MultiHeadAttention:
             grad_output: Gradient w.r.t. forward output, shape (B, N, D).
 
         Returns:
-            weight_grads: {dW_q, dW_k, dW_v, dW_o} — each (D, D), summed over batch.
-            input_grads:  {dQ, dK, dV}              — each (B, N, D).
+            weight_grads: {dW_q, dW_k, dW_v, dW_o, db_q, db_k, db_v, db_o} — summed over batch.
+            input_grads:  {dQ, dK, dV}                                     — each (B, N, D).
         """
         assert self._cache is not None, "forward() must be called before backward()"
         Q   = self._cache["Q"]            # (B, N, D)
@@ -137,7 +140,7 @@ class MultiHeadAttention:
         d_scores = A * (d_A - (d_A * A).sum(axis=-1, keepdims=True))  # (B, h, N, N)
 
         # 5. Scaled dot-product: scores = q @ k^T / sqrt(d_k)
-        d_scores /= np.sqrt(d_k)
+        d_scores /= math.sqrt(d_k)
         dq = d_scores @ k                           # (B, h, N, d_k)
         dk = d_scores.transpose(0, 1, 3, 2) @ q    # (B, h, N, d_k)
 

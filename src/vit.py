@@ -1,6 +1,7 @@
-import numpy as np
-import sys
+import math
 import os
+import sys
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
 from transformer import TransformerEncoder, LayerNorm
@@ -35,24 +36,26 @@ class VisionTransformer:
         num_classes: int,
         in_channels: int = 3,
         dropout: float = 0.0,
+        dtype=np.float32,
     ):
         assert img_size % patch_size == 0, "img_size must be divisible by patch_size"
 
         self.patch_size  = patch_size
         self.embed_dim   = embed_dim
         self.in_channels = in_channels
+        self.dtype       = dtype
 
         num_patches = (img_size // patch_size) ** 2
         patch_dim   = patch_size * patch_size * in_channels
 
         # Patch embedding projection
-        scale = np.sqrt(2.0 / (patch_dim + embed_dim))
-        self.patch_embed      = np.random.randn(patch_dim, embed_dim) * scale
-        self.patch_embed_bias = np.zeros(embed_dim)
+        scale = math.sqrt(2.0 / (patch_dim + embed_dim))
+        self.patch_embed      = (np.random.randn(patch_dim, embed_dim) * scale).astype(dtype)
+        self.patch_embed_bias = np.zeros(embed_dim, dtype=dtype)
 
         # Learnable [CLS] token and positional encoding
-        self.cls_token = np.zeros((1, 1, embed_dim))
-        self.pos_embed = np.random.randn(1, num_patches + 1, embed_dim) * 0.02
+        self.cls_token = np.zeros((1, 1, embed_dim), dtype=dtype)
+        self.pos_embed = (np.random.randn(1, num_patches + 1, embed_dim) * 0.02).astype(dtype)
 
         # Transformer encoder
         self.encoder = TransformerEncoder(
@@ -61,15 +64,16 @@ class VisionTransformer:
             mlp_dim=mlp_dim,
             num_layers=num_layers,
             dropout=dropout,
+            dtype=dtype,
         )
 
         # Final LayerNorm (applied to CLS token before classification head)
-        self.norm = LayerNorm(embed_dim)
+        self.norm = LayerNorm(embed_dim, dtype=dtype)
 
         # Classification head (linear, on [CLS] output only)
-        head_scale    = np.sqrt(2.0 / (embed_dim + num_classes))
-        self.head_W   = np.random.randn(embed_dim, num_classes) * head_scale
-        self.head_b   = np.zeros(num_classes)
+        head_scale    = math.sqrt(2.0 / (embed_dim + num_classes))
+        self.head_W   = (np.random.randn(embed_dim, num_classes) * head_scale).astype(dtype)
+        self.head_b   = np.zeros(num_classes, dtype=dtype)
 
         self.embeddings_frozen: bool = False
         self._cache: dict = {}

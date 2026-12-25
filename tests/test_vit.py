@@ -129,3 +129,28 @@ def test_get_params_excludes_1d_and_embeddings_from_weight_decay():
             assert apply_decay is False
         else:
             assert apply_decay is True
+
+
+def test_vit_preserves_float32_end_to_end():
+    # Arrange
+    rng = np.random.default_rng(4)
+    model = _tiny_vit(num_layers=2, dropout=0.1)
+    x = rng.standard_normal((2, 3, 16, 16)).astype(np.float32)
+    y = np.array([0, 1], dtype=np.int32)
+    opt = Adam(_get_params(model), lr=1e-3, weight_decay=0.1)
+
+    # Act
+    logits = model.forward(x, training=True)
+    _, grad_logits = _cross_entropy(logits, y)
+    model.backward(grad_logits)
+    opt.params = _get_params(model)
+    opt.step(t=1)
+
+    # Assert — logits, gradients, weights, and Adam moments stay float32
+    assert logits.dtype == np.float32
+    assert grad_logits.dtype == np.float32
+    for i, (w, g, _) in enumerate(opt.params):
+        assert w.dtype == np.float32, f"weight {i} promoted to {w.dtype}"
+        assert g.dtype == np.float32, f"grad {i} promoted to {g.dtype}"
+        assert opt.m[i].dtype == np.float32, f"m[{i}] promoted to {opt.m[i].dtype}"
+        assert opt.v[i].dtype == np.float32, f"v[{i}] promoted to {opt.v[i].dtype}"
