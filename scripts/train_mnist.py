@@ -4,8 +4,6 @@ import argparse
 import os
 import sys
 
-import numpy as np
-
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from preprocessing import load_mnist
@@ -47,15 +45,13 @@ def main():
         lr=1e-3,
         batch_size=args.batch_size,
         warmup_epochs=5,
+        history_path="weights/mnist_history.npy",
     )
 
     final_val_acc = history["val_acc"][-1]
     best_val_acc  = max(history["val_acc"])
     print(f"\nFinal val accuracy: {final_val_acc:.4f}")
     print(f"Best  val accuracy: {best_val_acc:.4f}")
-
-    os.makedirs("weights", exist_ok=True)
-    np.save("weights/mnist_history.npy", history, allow_pickle=True)
     print("History saved to weights/mnist_history.npy")
 
 

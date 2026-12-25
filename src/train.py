@@ -84,17 +84,16 @@ def _get_params(model) -> list:
     return pairs
 
 
-def _save_checkpoint(model, epoch: int, prefix: str = "checkpoint") -> None:
-    os.makedirs("weights", exist_ok=True)
+def _build_state_dict(model) -> dict:
     state = {
-        "head_W":      model.head_W,
-        "head_b":      model.head_b,
-        "norm_gamma":  model.norm.gamma,
-        "norm_beta":   model.norm.beta,
+        "head_W":           model.head_W,
+        "head_b":           model.head_b,
+        "norm_gamma":       model.norm.gamma,
+        "norm_beta":        model.norm.beta,
         "patch_embed":      model.patch_embed,
         "patch_embed_bias": model.patch_embed_bias,
-        "cls_token":   model.cls_token,
-        "pos_embed":   model.pos_embed,
+        "cls_token":        model.cls_token,
+        "pos_embed":        model.pos_embed,
     }
     for i, block in enumerate(model.encoder.blocks):
         state[f"b{i}_norm1_gamma"] = block.norm1.gamma
@@ -113,7 +112,23 @@ def _save_checkpoint(model, epoch: int, prefix: str = "checkpoint") -> None:
         state[f"b{i}_b1"] = block.b1
         state[f"b{i}_W2"] = block.W2
         state[f"b{i}_b2"] = block.b2
-    np.save(f"weights/{prefix}_epoch_{epoch}.npy", state, allow_pickle=True)
+    return state
+
+
+def _save_checkpoint(model, epoch: int, prefix: str = "checkpoint", path: str | None = None) -> None:
+    dest = path or f"weights/{prefix}_epoch_{epoch}.npy"
+    parent = os.path.dirname(dest)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    np.save(dest, _build_state_dict(model), allow_pickle=True)
+
+
+def _save_history(history: dict, path: str, meta: dict | None = None) -> None:
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    payload = {"history": history, **meta} if meta is not None else history
+    np.save(path, payload, allow_pickle=True)
 
 
 def load_weights(model, path: str, skip_head: bool = False) -> None:
@@ -362,35 +377,49 @@ def train(
     checkpoint_prefix: str = "checkpoint",
     augment_fn=None,
     val_transform_fn=None,
+    start_epoch: int = 0,
+    history_path: str | None = None,
+    history_meta: dict | None = None,
+    initial_history: dict | None = None,
 ) -> dict:
     """Train model with cosine LR schedule and early stopping (patience=10).
 
-    Saves a checkpoint after every epoch to weights/{checkpoint_prefix}_epoch_{n}.npy.
+    Saves a checkpoint after every epoch to weights/{checkpoint_prefix}_epoch_{n}.npy,
+    tracks the best model at weights/{checkpoint_prefix}_best.npy, and persists
+    history after every epoch when history_path is provided.
 
     Args:
         model:              VisionTransformer.
         X_train/y_train:    Training images (N, C, H, W) and integer labels (N,).
         X_val/y_val:        Validation images and labels.
-        epochs:             Maximum epochs.
+        epochs:             Total target epochs (loop runs from start_epoch to epochs).
         lr:                 Peak learning rate (end of warmup).
         batch_size:         Mini-batch size.
         warmup_epochs:      Epochs for linear LR warmup.
+        weight_decay:       Decoupled AdamW weight decay for 2D weight matrices.
         checkpoint_prefix:  Filename prefix for saved checkpoints.
         augment_fn:         Callable (batch) → batch, applied to training mini-batches.
         val_transform_fn:   Callable (batch) → batch, applied to validation mini-batches.
+        start_epoch:        0-indexed epoch to start/resume from.
+        history_path:       Optional .npy path to persist history after every epoch.
+        history_meta:       Optional dict merged alongside "history" when saving history_path.
+        initial_history:    Optional prior history dict to append to when resuming.
 
     Returns:
         history: dict of lists — train_loss, train_acc, val_loss, val_acc, lr.
     """
     optimizer = Adam(_get_params(model), lr=lr, weight_decay=weight_decay)
-    history   = dict(train_loss=[], train_acc=[], val_loss=[], val_acc=[], lr=[])
+    if initial_history is not None:
+        history = {k: list(initial_history.get(k, [])) for k in ("train_loss", "train_acc", "val_loss", "val_acc", "lr")}
+    else:
+        history = dict(train_loss=[], train_acc=[], val_loss=[], val_acc=[], lr=[])
 
-    best_val_loss     = float("inf")
+    best_val_loss     = min(history["val_loss"]) if history["val_loss"] else float("inf")
     patience          = 0
-    t                 = 0
     batches_per_epoch = (len(X_train) + batch_size - 1) // batch_size if len(X_train) > 0 else 0
+    t                 = start_epoch * batches_per_epoch
 
-    for epoch in range(epochs):
+    for epoch in range(start_epoch, epochs):
         current_lr   = cosine_schedule(epoch, epochs, warmup_epochs, lr)
         optimizer.lr = current_lr
 
@@ -410,6 +439,9 @@ def train(
         history["val_acc"].append(val_acc)
         history["lr"].append(current_lr)
 
+        if history_path is not None:
+            _save_history(history, history_path, meta=history_meta)
+
         print(
             f"Epoch {epoch + 1:3d} | "
             f"loss {train_loss:.4f} | acc {train_acc:.4f} | "
@@ -420,6 +452,10 @@ def train(
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             patience      = 0
+            _save_checkpoint(
+                model, epoch + 1, prefix=checkpoint_prefix,
+                path=f"weights/{checkpoint_prefix}_best.npy",
+            )
         else:
             patience += 1
             if patience >= 10:

@@ -4,20 +4,19 @@ Uses a tiny synthetic dataset and a temp YAML config — no real data or
 pretrained weights required.
 """
 
-import numpy as np
-import pytest
 import os
 import sys
-import tempfile
 
+import numpy as np
+import pytest
 import yaml
 from PIL import Image
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+from train import _save_checkpoint, load_weights
 from vit import VisionTransformer
-from train import load_weights, train, _save_checkpoint
 
 
 # ---------------------------------------------------------------------------
@@ -76,7 +75,7 @@ def _make_pretrained(tmp_path, model):
     state = {
         "head_W": model.head_W, "head_b": model.head_b,
         "norm_gamma": model.norm.gamma, "norm_beta": model.norm.beta,
-        "patch_embed": model.patch_embed,
+        "patch_embed": model.patch_embed, "patch_embed_bias": model.patch_embed_bias,
         "cls_token": model.cls_token, "pos_embed": model.pos_embed,
     }
     for i, block in enumerate(model.encoder.blocks):
@@ -165,52 +164,62 @@ def test_checkpoint_prefix(tmp_path, monkeypatch, prefix, expected_filename):
 # End-to-end smoke test
 # ---------------------------------------------------------------------------
 
-def test_train_dogs_script_runs(tmp_path, monkeypatch):
-    """Full pipeline: config → data → model → load weights → freeze → train."""
+def test_train_dogs_script_runs_and_resumes(tmp_path, monkeypatch):
+    """Full CLI pipeline: train 1 epoch → persist history & best ckpt → resume epoch 2 → eval-only."""
     monkeypatch.chdir(tmp_path)
+    import train_dogs
 
-    # Arrange — synthetic dataset and config
+    # Arrange — synthetic dataset, config, and fake pretrained weights (different class count)
     classes = ["breed_a", "breed_b", "breed_c"]
     data_dir = str(tmp_path / "Images")
-    _make_dogs_dir(data_dir, classes, n_per_class=4, img_size=TINY_CFG["img_size"])
-    config_path, cfg = _make_config(tmp_path)
+    _make_dogs_dir(data_dir, classes, n_per_class=5, img_size=TINY_CFG["img_size"])
+    config_path, _ = _make_config(tmp_path)
 
     src_model = VisionTransformer(**{**TINY_CFG, "num_classes": 5})
     pretrained_path = _make_pretrained(tmp_path, src_model)
+    history_path = str(tmp_path / "weights" / "dogs_history.npy")
 
-    # Act — replicate what train_dogs.py main() does
-    import yaml
-    from preprocessing import load_dogs
+    # Act 1 — train epoch 1 via CLI main()
+    history1 = train_dogs.main([
+        "--config", config_path,
+        "--pretrained", pretrained_path,
+        "--data-dir", data_dir,
+        "--epochs", "1",
+        "--checkpoint-prefix", "dogs_checkpoint",
+        "--history-path", history_path,
+    ])
 
-    with open(config_path) as f:
-        loaded_cfg = yaml.safe_load(f)
-
-    mcfg = loaded_cfg["model"]
-    tcfg = loaded_cfg["training"]
-
-    X_train, y_train, X_val, y_val, class_names = load_dogs(
-        data_dir=data_dir, img_size=mcfg["img_size"]
-    )
-
-    model = VisionTransformer(
-        img_size=mcfg["img_size"], patch_size=mcfg["patch_size"],
-        embed_dim=mcfg["embed_dim"], num_layers=mcfg["num_layers"],
-        num_heads=mcfg["num_heads"], mlp_dim=mcfg["mlp_dim"],
-        num_classes=len(class_names), dropout=mcfg["dropout"],
-    )
-    load_weights(model, pretrained_path, skip_head=True)
-    model.freeze_layers(until=tcfg["freeze_until"])
-
-    os.makedirs("weights", exist_ok=True)
-    history = train(
-        model, X_train, y_train, X_val, y_val,
-        epochs=tcfg["epochs"], lr=tcfg["lr"],
-        batch_size=tcfg["batch_size"],
-        warmup_epochs=tcfg["warmup_epochs"],
-        checkpoint_prefix="dogs_checkpoint",
-    )
-
-    # Assert
-    assert set(history.keys()) == {"train_loss", "train_acc", "val_loss", "val_acc", "lr"}
-    assert len(history["train_loss"]) == tcfg["epochs"]
+    # Assert 1 — epoch 1 checkpoint, best checkpoint, and per-epoch history exist
+    assert set(history1.keys()) == {"train_loss", "train_acc", "val_loss", "val_acc", "lr"}
+    assert len(history1["train_loss"]) == 1
     assert os.path.exists("weights/dogs_checkpoint_epoch_1.npy")
+    assert os.path.exists("weights/dogs_checkpoint_best.npy")
+    assert os.path.exists(history_path)
+
+    saved1 = np.load(history_path, allow_pickle=True).item()
+    assert saved1["class_names"] == classes
+    assert len(saved1["history"]["train_loss"]) == 1
+
+    # Act 2 — resume from epoch 1 to epoch 2
+    history2 = train_dogs.main([
+        "--config", config_path,
+        "--resume", "weights/dogs_checkpoint_epoch_1.npy",
+        "--data-dir", data_dir,
+        "--epochs", "2",
+        "--checkpoint-prefix", "dogs_checkpoint",
+        "--history-path", history_path,
+    ])
+
+    # Assert 2 — history now has 2 epochs and epoch 2 checkpoint exists
+    assert len(history2["train_loss"]) == 2
+    assert os.path.exists("weights/dogs_checkpoint_epoch_2.npy")
+
+    # Act 3 — eval-only on best checkpoint
+    metrics = train_dogs.main([
+        "--config", config_path,
+        "--resume", "weights/dogs_checkpoint_best.npy",
+        "--data-dir", data_dir,
+        "--eval-only",
+    ])
+    assert 0.0 <= metrics["val_acc"] <= 1.0
+    assert np.isfinite(metrics["val_loss"])
