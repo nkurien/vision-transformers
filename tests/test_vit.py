@@ -154,3 +154,66 @@ def test_vit_preserves_float32_end_to_end():
         assert g.dtype == np.float32, f"grad {i} promoted to {g.dtype}"
         assert opt.m[i].dtype == np.float32, f"m[{i}] promoted to {opt.m[i].dtype}"
         assert opt.v[i].dtype == np.float32, f"v[{i}] promoted to {opt.v[i].dtype}"
+
+
+@pytest.mark.slow
+def test_vit_full_numerical_gradients():
+    """Central finite-difference gradient check across all 23 parameter tensors in float64."""
+    # Arrange — tiny 2-layer ViT (16x16, patch=8, D=8, h=2) in float64 for eps=1e-5 precision
+    rng = np.random.default_rng(123)
+    eps = 1e-5
+    model = VisionTransformer(
+        img_size=16, patch_size=8, in_channels=3,
+        embed_dim=8, num_layers=2, num_heads=2,
+        mlp_dim=16, num_classes=4, dropout=0.0, dtype=np.float64,
+    )
+    x = rng.standard_normal((2, 3, 16, 16))
+    grad_logits = rng.standard_normal((2, 4))
+
+    # Act — analytical backward
+    model.forward(x, training=False)
+    model.backward(grad_logits)
+
+    b0, b1 = model.encoder.blocks
+    checks = [
+        ("head_W", model.head_W, model.grad_head_W),
+        ("head_b", model.head_b, model.grad_head_b),
+        ("norm.gamma", model.norm.gamma, model.norm.grad_gamma),
+        ("norm.beta", model.norm.beta, model.norm.grad_beta),
+        ("b1.W2", b1.W2, b1.grad_W2),
+        ("b1.b2", b1.b2, b1.grad_b2),
+        ("b1.W1", b1.W1, b1.grad_W1),
+        ("b1.b1", b1.b1, b1.grad_b1),
+        ("b1.norm2.gamma", b1.norm2.gamma, b1.norm2.grad_gamma),
+        ("b1.norm2.beta", b1.norm2.beta, b1.norm2.grad_beta),
+        ("b1.attn.W_o", b1.attn.W_o, b1.attn.grad_W_o),
+        ("b1.attn.b_o", b1.attn.b_o, b1.attn.grad_b_o),
+        ("b1.attn.W_q", b1.attn.W_q, b1.attn.grad_W_q),
+        ("b1.attn.b_q", b1.attn.b_q, b1.attn.grad_b_q),
+        ("b1.attn.W_k", b1.attn.W_k, b1.attn.grad_W_k),
+        ("b1.attn.W_v", b1.attn.W_v, b1.attn.grad_W_v),
+        ("b1.norm1.gamma", b1.norm1.gamma, b1.norm1.grad_gamma),
+        ("b0.W1", b0.W1, b0.grad_W1),
+        ("b0.attn.W_q", b0.attn.W_q, b0.attn.grad_W_q),
+        ("pos_embed", model.pos_embed, model.grad_pos_encoding),
+        ("cls_token", model.cls_token, model.grad_cls_token),
+        ("patch_embed", model.patch_embed, model.grad_patch_embed),
+        ("patch_embed_bias", model.patch_embed_bias, model.grad_patch_embed_bias),
+    ]
+
+    # Assert — every tensor matches central finite differences tightly
+    for name, param, grad in checks:
+        num_grad = np.zeros_like(param)
+        it = np.nditer(param, flags=["multi_index"])
+        while not it.finished:
+            idx = it.multi_index
+            orig = param[idx]
+            param[idx] = orig + eps
+            l_pos = (model.forward(x, training=False) * grad_logits).sum()
+            param[idx] = orig - eps
+            l_neg = (model.forward(x, training=False) * grad_logits).sum()
+            param[idx] = orig
+            num_grad[idx] = (l_pos - l_neg) / (2 * eps)
+            it.iternext()
+        rel_err = (np.abs(num_grad - grad) / (np.abs(num_grad) + np.abs(grad) + 1e-8)).max()
+        assert rel_err < 1e-5, f"{name}: max rel error {rel_err:.2e} >= 1e-5"

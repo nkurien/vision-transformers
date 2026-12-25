@@ -211,12 +211,14 @@ def _validate(
 
     sim = cosine(timm_logits, our_logits)
     mae = float(np.abs(timm_logits - our_logits).mean())
+    max_diff = float(np.abs(timm_logits - our_logits).max())
     timm_top1 = int(timm_logits.argmax(axis=-1)[0])
     our_top1  = int(our_logits.argmax(axis=-1)[0])
     print(f"\n  Logit cosine similarity : {sim:.6f}  (1.0 = perfect)")
     print(f"  Logit mean abs error    : {mae:.6f}")
+    print(f"  Logit max abs error     : {max_diff:.6f}")
     print(f"  Top-1 ImageNet class    : timm={timm_top1}  ours={our_top1}")
-    print("  Note: tiny gap expected from tanh GELU approx and float32 accumulation order.")
+    print("  Note: residual gap comes from tanh-approx GELU vs timm's exact erf GELU.")
     if sim > 0.999 and timm_top1 == our_top1:
         print("  [PASS] logits and top-1 prediction match timm closely")
     elif sim > 0.99:
