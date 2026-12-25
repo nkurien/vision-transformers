@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Pure-NumPy ViT — Dog Breed Classifier</title>
+  <title>Dog Breed Classifier</title>
   <style>
     :root {
       --bg-light: #f7f7f9;
@@ -293,49 +293,54 @@
       font-size: 0.82rem;
       margin-top: 1.5rem;
     }
+    footer a {
+      color: inherit;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
   </style>
 </head>
-<!-- If hosting this file standalone on Cloudflare Pages, set data-api-base="https://YOUR-CLOUD-RUN-URL" -->
+<!-- If hosting standalone on Cloudflare Pages, set data-api-base="https://YOUR-CLOUD-RUN-URL" -->
 <body data-api-base="">
   <main>
     <h1>Dog Breed Classifier</h1>
     <p class="subtitle">
-      120-breed Vision Transformer (ViT-Base) implemented from scratch in pure NumPy — zero PyTorch at runtime.
+      120 dog breeds classified by a Vision Transformer written from scratch in NumPy.
     </p>
 
     <section class="card">
       <form id="upload-form">
         <label class="dropzone" id="dropzone" for="file-input">
-          <strong>Drop a dog photo here, or click to choose a file</strong>
-          <span class="status">JPEG, PNG, or WebP (max 10 MB)</span>
+          <strong>Drop a dog photo here, or choose a file</strong>
+          <span class="status">JPEG, PNG, or WebP (up to 10 MB)</span>
           <input id="file-input" name="file" type="file" accept="image/*" required>
         </label>
 
         <div class="actions">
-          <button id="submit-btn" type="submit" disabled>Identify Breed</button>
+          <button id="submit-btn" type="submit" disabled>Guess breed</button>
           <span id="status-text" class="status" role="status" aria-live="polite"></span>
         </div>
 
         <div id="loading-wrap" class="loading-wrap" hidden>
           <progress aria-label="Running Vision Transformer inference"></progress>
-          <span class="status">Running pure-NumPy ViT (first request after idle may take ~10–20s to wake up)...</span>
+          <span class="status">Running model (first request after idle can take ~15s while the server wakes up)...</span>
         </div>
       </form>
     </section>
 
     <section id="results" class="card" hidden>
       <div id="warn-banner" class="warn" hidden>
-        Low confidence — this image may not be one of the 120 Stanford Dogs breeds. Closest guesses:
+        Not very sure about this one (might not be one of the 120 breeds). Closest guesses:
       </div>
 
       <div class="visuals">
         <figure>
           <img id="cropped-img" alt="Preprocessed 224x224 input image">
-          <figcaption>Model input (224×224 center crop)</figcaption>
+          <figcaption>Input (224x224 crop)</figcaption>
         </figure>
         <figure>
           <img id="heatmap-img" alt="Attention rollout heatmap overlay">
-          <figcaption>Attention rollout (where the ViT looked)</figcaption>
+          <figcaption>Attention map</figcaption>
         </figure>
       </div>
 
@@ -343,7 +348,7 @@
     </section>
 
     <footer>
-      Powered by pure NumPy · ViT-Base (12 layers, 12 heads, 196 patches)
+      <a href="https://github.com/nkurien/vision-transformers" target="_blank" rel="noopener">github.com/nkurien/vision-transformers</a>
     </footer>
   </main>
 
