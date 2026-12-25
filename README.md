@@ -1,112 +1,93 @@
 # Vision Transformer from Scratch
 
-Pure NumPy implementation of multi-head self-attention and Vision Transformers (ViT). No PyTorch, no TensorFlow. The end goal is a dog breed classifier on Stanford Dogs (120 classes) using transfer learning from timm pre-trained weights.
+A Vision Transformer (ViT) written from scratch in pure NumPy. No PyTorch, no TensorFlow, no autograd. Built to understand every forward pass and gradient, and put to work classifying cute dogs across 120 breeds.
 
-## Status
+## Results
 
-| Phase | Goal | Status |
-|-------|------|--------|
-| 1 | MultiHeadAttention + backprop | ✅ Done (`notebooks/01_SelfAttention.ipynb`) |
-| 2 | ViT on MNIST (≥95% val acc) | ✅ Done — 98.58% val acc @ epoch 37 (`notebooks/02_ViTonMNIST.ipynb`) |
-| 3 | Fine-tune on Stanford Dogs (≥75%) | 🔧 In progress — 5-epoch run underway (~1.3h/epoch in float32 + lazy loading; `notebooks/03_FinetuningDogs.ipynb`) |
-| 4 | Attention visualisation | ✅ Module & notebook ready (`src/visualize.py`, `notebooks/04_AttentionVisualization.ipynb`) |
+- **MNIST (from scratch, ViT-Small):** `98.58%` val accuracy (epoch 37)
+- **Stanford Dogs (120 breeds, ViT-Base fine-tuned):** `87.62%` top-1 val accuracy (`val_loss = 0.3857`, epoch 2), ~250 ms per photo on CPU, with live attention rollout heatmaps
+- **Parity with PyTorch/`timm`:** `0.99997` logit cosine similarity on real images (`0.0` preprocessing diff) after exporting pretrained `vit_base_patch16_224` weights to `.npy`
+- **Gradient checks:** all 23 parameter tensors pass central finite differences (`max rel error < 3e-7`)
 
-## Setup
+## Under the hood
+
+Every layer (patch projection, pre-norm transformer blocks, GELU, LayerNorm, multi-head self-attention, AdamW, and attention rollout) is hand-derived in `float32` NumPy.
+
+**Self-attention and softmax backward** (`src/attention.py`):
+
+$$
+A = \mathrm{softmax}\left(\frac{QK^\top}{\sqrt{d_k}}\right), \qquad \frac{\partial \mathcal{L}}{\partial S_i} = A_i \left(\frac{\partial \mathcal{L}}{\partial A_i} - \sum_j A_j \frac{\partial \mathcal{L}}{\partial A_j}\right)
+$$
+
+**Closed-form LayerNorm backward** (`src/transformer.py`, Ba et al., 2016):
+
+$$
+\frac{\partial \mathcal{L}}{\partial x} = \frac{1}{\sigma}\left(\hat{g} - \overline{\hat{g}} - \hat{x}\,\overline{\hat{g} \odot \hat{x}}\right), \qquad \hat{g} = \gamma \odot \frac{\partial \mathcal{L}}{\partial y}
+$$
+
+**Decoupled AdamW** (`src/train.py`, applied to 2D weight matrices only; biases, LayerNorm scales, and token/positional embeddings excluded):
+
+$$
+\theta_t = (1 - \eta_t \lambda)\,\theta_{t-1} - \eta_t \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \epsilon}
+$$
+
+**Attention rollout** (`src/visualize.py`, Abnar & Zuidema, 2020) to see where the `[CLS]` token looked across all 12 layers:
+
+$$
+\tilde{A}^{(l)} = \mathrm{row\_norm}\left(\frac{1}{2}A^{(l)} + \frac{1}{2}I\right), \qquad R = \prod_{l=L}^{1}\tilde{A}^{(l)}
+$$
+
+### Transfer learning details (Stanford Dogs)
+
+Training ViT-Base from scratch on ~171 images per breed won't converge, so pretrained `vit_base_patch16_224` weights are exported once from `timm` (splitting the fused `(3D, D)` QKV projection into separate `W_q, W_k, W_v` matrices and transposing linear layers). During fine-tuning, input embeddings (`patch_embed`, `cls_token`, `pos_embed`) and the first 8 of 12 blocks are frozen, which disables dropout inside them and short-circuits `backward()` at block 8. Combined with end-to-end `float32` and lazy per-batch JPEG loading (`<10 MB` RAM), epochs drop from ~5 hours to ~1.3 hours on CPU.
+
+| Model | Image | Patches | Embed | Layers | Heads | MLP |
+|---|---|---|---|---|---|---|
+| ViT-Small (MNIST) | 96×96 | 36 (16×16) | 192 | 6 | 3 | 768 |
+| ViT-Base (Dogs) | 224×224 | 196 (16×16) | 768 | 12 | 12 | 3072 |
+
+## Running it
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-For Phase 3 fine-tuning, also install `timm` and `torch` to export pre-trained weights (one-time, not a runtime dependency):
-
+**Tests:**
 ```bash
-pip install timm torch
+pytest tests/ -v
 ```
 
-## Training
-
+**Train MNIST:**
 ```bash
-# MNIST baseline (downloads dataset automatically)
 python scripts/train_mnist.py
-
-# Optional overrides
-python scripts/train_mnist.py --epochs 10 --batch-size 128
 ```
 
-Checkpoints are saved to `weights/checkpoint_epoch_{n}.npy` after every epoch. Training history is saved to `weights/mnist_history.npy` on completion.
-
-### Stanford Dogs fine-tuning
-
+**Fine-tune on Stanford Dogs** (`timm` + `torch` only needed once for weight export):
 ```bash
-# 1. Export pretrained ViT-Base weights from timm (one-time)
 python scripts/export_timm_weights.py --model vit_base_patch16_224 --output weights/ --validate
-
-# 2. Download Stanford Dogs to data/dogs/Images/ (see references below)
-
-# 3. Fine-tune
-python scripts/train_dogs.py \
-    --config configs/vit_base.yaml \
-    --pretrained weights/vit_base_patch16_224_pretrained.npy
-
-# Resume from a checkpoint or evaluate only
-python scripts/train_dogs.py \
-    --config configs/vit_base.yaml \
-    --resume weights/dogs_checkpoint_epoch_3.npy
-python scripts/train_dogs.py \
-    --config configs/vit_base.yaml \
-    --resume weights/dogs_checkpoint_best.npy --eval-only
-
-# Smoke test with a small slice of data
-python scripts/train_dogs.py \
-    --config configs/vit_base.yaml \
-    --pretrained weights/vit_base_patch16_224_pretrained.npy \
-    --epochs 2 --batch-size 16 --max-per-class 5 \
-    --checkpoint-prefix smoke_dogs --history-path weights/smoke_dogs_history.npy
+python scripts/train_dogs.py --config configs/vit_base.yaml --pretrained weights/vit_base_patch16_224_pretrained.npy
 ```
 
-Dogs checkpoints are saved to `weights/dogs_checkpoint_epoch_{n}.npy` (plus `weights/dogs_checkpoint_best.npy` on val_loss improvement, ~328 MB in float32). History and class names are persisted after every epoch to `weights/dogs_history.npy`.
-
-**CPU runtime:** ~18 min/epoch for ViT-Small at 96×96; ~1.3 h/epoch for ViT-Base at 224×224 (float32 with frozen-block backward skip). Early stopping triggers after 10 epochs of no val_loss improvement.
-
-**MNIST results:** 98.58% val accuracy at epoch 37 (train acc 98.78%). Training loss continued to decrease past ~epoch 20 while val loss plateaued around 0.07, indicating the model has saturated the task rather than catastrophically overfit — val accuracy kept improving.
-
-## Testing
-
+**Try it on your own dog photos** (pure-NumPy FastAPI app + upload UI):
 ```bash
-pytest tests/ -v -m "not slow"                        # fast (~2s)
-pytest tests/test_attention.py -k "gradient"          # numerical gradient check (~30s)
+pip install -r app/requirements.txt
+uvicorn app.main:app --reload --port 8080
 ```
+See `docs/DEPLOY_CLOUD_RUN.md` for deploying the container to Google Cloud Run.
 
-## Architecture
+## Layout
 
-Everything, forward pass, backward pass, weight updates, is implemented in NumPy.
-
-**ViT-Small** (MNIST baseline): `embed_dim=192, layers=6, heads=3, mlp_dim=768, img_size=96, patch_size=16`
-
-**ViT-Base** (Dogs fine-tuning): `embed_dim=768, layers=12, heads=12, mlp_dim=3072, img_size=224, patch_size=16`
-
-Key implementation choices:
-- Pre-norm transformer blocks (LayerNorm -> sublayer -> residual)
-- Learnable positional encoding and [CLS] token
-- Numerically stable softmax backward
-- LayerNorm backward via the Ba et al. (2016) closed-form expression
-- AdamW (decoupled weight decay) with cosine LR schedule and linear warmup
-
-## Stanford Dogs — Phase 3 notes
-
-The dataset has ~171 images per class, which is tight. A few things that matter at this scale:
-
-- **Weight transfer** — exports ViT-Base weights from timm, splits the fused QKV matrix `(3D, D)` into separate W_q/W_k/W_v, saves to `.npy`. Run `python scripts/export_timm_weights.py --validate` to confirm preprocessing + forward pass match timm on a real dog image (cosine similarity `0.99997`, exact top-1 match).
-- **Preprocessing** — matches timm's `vit_base_patch16_224` (`mean=std=0.5`, bicubic aspect-preserving resize to 248, center crop to 224), configured in `configs/vit_base.yaml`.
-- **Freezing** — first 8 of 12 blocks plus input embeddings (`patch_embed`, `cls_token`, `pos_embed`) frozen via `model.freeze_layers(until=-4)`, disabling dropout on frozen blocks and skipping backward through them.
-- **Augmentation** — per-batch reflect-pad random crop + horizontal flip (`augment_batch`) applied in the training loop.
-- **AdamW** — decoupled weight decay applied to 2D weight matrices only (biases, LayerNorm params, and token/positional embeddings excluded).
-
-Expected val accuracy with this setup: ~80-85% without augmentation, ~85-90% with. The ≥75% target is conservative.
+- `src/`: `attention.py`, `transformer.py`, `vit.py`, `train.py`, `preprocessing.py`, `visualize.py`
+- `scripts/`: `export_timm_weights.py`, `train_mnist.py`, `train_dogs.py`
+- `app/`: FastAPI inference service + upload UI (`Dockerfile` at repo root)
+- `notebooks/`: walkthroughs for attention, MNIST, Dogs fine-tuning, and attention visualisation
+- `tests/`: unit, gradient, export, preprocessing, visualisation, and API tests
 
 ## References
 
-- Dosovitskiy et al. (2021) [An Image is Worth 16x16 Words](https://arxiv.org/abs/2010.11929)
-- Vaswani et al. (2017) [Attention Is All You Need](https://arxiv.org/abs/1706.03762)
-- timm [rwightman/pytorch-image-models](https://github.com/rwightman/pytorch-image-models)
+- Dosovitskiy et al. (2021), [An Image is Worth 16x16 Words](https://arxiv.org/abs/2010.11929)
+- Vaswani et al. (2017), [Attention Is All You Need](https://arxiv.org/abs/1706.03762)
+- Abnar & Zuidema (2020), [Quantifying Attention Flow in Transformers](https://arxiv.org/abs/2005.00928)
+- Ba et al. (2016), [Layer Normalization](https://arxiv.org/abs/1607.06450)
+- [`timm`](https://github.com/rwightman/pytorch-image-models), [Stanford Dogs Dataset](http://vision.stanford.edu/adit/ImageSets/)
