@@ -46,6 +46,7 @@ def main():
         cfg = yaml.safe_load(f)
 
     mcfg = cfg["model"]
+    pcfg = cfg.get("preprocessing", {})
     tcfg = cfg["training"]
 
     epochs     = args.epochs     if args.epochs     is not None else tcfg["epochs"]
@@ -56,6 +57,9 @@ def main():
         data_dir=args.data_dir,
         img_size=mcfg["img_size"],
         max_per_class=args.max_per_class,
+        mean=pcfg.get("mean", (0.5, 0.5, 0.5)),
+        std=pcfg.get("std", (0.5, 0.5, 0.5)),
+        crop_pct=pcfg.get("crop_pct", 0.9),
     )
     num_classes = len(class_names)
     print(f"  {num_classes} classes | train: {len(X_train)}  val: {len(X_val)}")

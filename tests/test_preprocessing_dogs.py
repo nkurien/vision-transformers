@@ -8,7 +8,15 @@ import sys
 from PIL import Image
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from preprocessing import augment_batch, center_crop, load_dogs, _IMAGENET_MEAN, _IMAGENET_STD
+from preprocessing import (
+    _VIT_MEAN,
+    _VIT_STD,
+    augment_batch,
+    center_crop,
+    extract_patches,
+    load_dogs,
+)
+from vit import VisionTransformer
 
 
 # ---------------------------------------------------------------------------
@@ -101,29 +109,61 @@ def test_dtypes(tmp_path, classes, n_per_class, val_frac):
 
 
 # ---------------------------------------------------------------------------
-# ImageNet normalisation
+# Normalisation & aspect-preserving bicubic resize + center crop
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("img_size", [16, 32])
-def test_imagenet_normalisation(tmp_path, img_size):
-    """A solid-colour image (one channel fills entirely) should normalise correctly."""
-    # Arrange — single class, one image: solid 128,128,128
+def test_vit_default_normalisation_range(tmp_path, img_size):
+    """Default (0.5, 0.5, 0.5) normalisation maps uint8 [0, 255] to [-1, 1]."""
+    # Arrange — black (0), mid-grey (128), and white (255) images
     root = str(tmp_path / "Images")
     cls_dir = os.path.join(root, "breed_a")
     os.makedirs(cls_dir, exist_ok=True)
-    Image.fromarray(
-        np.full((img_size, img_size, 3), 128, dtype=np.uint8)
-    ).save(os.path.join(cls_dir, "0.png"))
+    for idx, val in enumerate([0, 128, 255]):
+        Image.fromarray(
+            np.full((img_size, img_size, 3), val, dtype=np.uint8)
+        ).save(os.path.join(cls_dir, f"{idx}.png"))
 
     # Act
-    X_train, _, X_val, _, _ = load_dogs(root, img_size=img_size, val_fraction=0.0)
-    # val_fraction=0 → all in train
-    x = X_train[0]   # (3, H, W)
+    X_train, _, _, _, _ = load_dogs(root, img_size=img_size, val_fraction=0.0)
 
-    # Assert — each channel should be (128/255 - mean) / std
-    for c in range(3):
-        expected = (128.0 / 255.0 - _IMAGENET_MEAN[c]) / _IMAGENET_STD[c]
-        np.testing.assert_allclose(x[c], expected, atol=1e-3)
+    # Assert — values lie strictly in [-1, 1] and match (v/255 - 0.5) / 0.5
+    assert X_train.min() >= -1.0 - 1e-5
+    assert X_train.max() <=  1.0 + 1e-5
+    expected_vals = sorted((v / 255.0 - _VIT_MEAN[0]) / _VIT_STD[0] for v in (0, 128, 255))
+    actual_vals = sorted(float(x.mean()) for x in X_train)
+    np.testing.assert_allclose(actual_vals, expected_vals, atol=1e-3)
+
+
+def test_non_square_image_preserves_aspect_ratio_and_center_crops(tmp_path):
+    """A wide image with black outer bands and a white center square should keep the white center."""
+    # Arrange — 32x64 (H=32, W=64) image: left/right 16px black, middle 32x32 white
+    root = str(tmp_path / "Images")
+    cls_dir = os.path.join(root, "breed_a")
+    os.makedirs(cls_dir, exist_ok=True)
+    pixels = np.zeros((32, 64, 3), dtype=np.uint8)
+    pixels[:, 16:48, :] = 255
+    Image.fromarray(pixels).save(os.path.join(cls_dir, "wide.png"))
+
+    # Act — aspect-preserving resize + center crop keeps only the white center square
+    X_train, _, _, _, _ = load_dogs(root, img_size=16, val_fraction=0.0, crop_pct=0.9)
+
+    # Assert — center crop is all white (+1.0), whereas a squash resize would include black borders
+    assert X_train.shape == (1, 3, 16, 16)
+    np.testing.assert_allclose(X_train[0], 1.0, atol=1e-2)
+
+
+def test_extract_patches_matches_vit_internal():
+    # Arrange
+    rng = np.random.default_rng(5)
+    x = rng.standard_normal((2, 3, 32, 32)).astype(np.float32)
+    vit = VisionTransformer(
+        img_size=32, patch_size=8, embed_dim=16,
+        num_layers=1, num_heads=2, mlp_dim=32, num_classes=4,
+    )
+
+    # Act / Assert
+    np.testing.assert_array_equal(extract_patches(x, 8), vit._extract_patches(x))
 
 
 # ---------------------------------------------------------------------------

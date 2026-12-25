@@ -7,6 +7,11 @@ model:
   mlp_dim: 3072
   dropout: 0.1
 
+preprocessing:
+  mean: [0.5, 0.5, 0.5]
+  std: [0.5, 0.5, 0.5]
+  crop_pct: 0.9
+
 training:
   epochs: 30
   batch_size: 16

@@ -2,11 +2,12 @@
 
 Usage:
     python scripts/export_timm_weights.py --model vit_base_patch16_224 --output weights/
-    python scripts/export_timm_weights.py --model vit_small_patch16_224 --output weights/ --validate
+    python scripts/export_timm_weights.py --model vit_base_patch16_224 --output weights/ --validate
+    python scripts/export_timm_weights.py --model vit_base_patch16_224 --output weights/ --validate --image path/to/dog.jpg
 
-The only timm key not exported is patch_embed.proj.bias (our patch embedding
-has no bias). All attention biases and the final LayerNorm are now fully
-exported. Logits should match timm closely when --validate is used.
+All standard ViT keys (including patch_embed.proj.bias, attention biases, and
+final LayerNorm) are exported. With --validate, compares logits against timm on
+a real image (testing both weight transfer and preprocessing) or random noise.
 """
 
 import argparse
@@ -16,6 +17,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from preprocessing import _load_image
 from train import load_weights
 
 
@@ -26,7 +28,7 @@ from train import load_weights
 _UNSUPPORTED_KEYS: set[str] = set()  # keys to silently drop; extend if model variants add unsupported params
 
 
-def _map_weights(state_dict, num_layers: int) -> dict:
+def _map_weights(state_dict, num_layers: int | None = None) -> dict:
     """Convert a timm state dict to our checkpoint schema.
 
     timm linear weights are (out, in); ours are (in, out), so all
@@ -147,18 +149,54 @@ def _map_weights(state_dict, num_layers: int) -> dict:
     return out
 
 
-def _validate(timm_model, our_model, model_name: str) -> None:
-    """Run both models on the same random input and report similarity.
+def _find_sample_dog_image(data_dir: str = "data/dogs/Images") -> str | None:
+    """Return the first JPEG/PNG found under data_dir, or None if unavailable."""
+    if not os.path.isdir(data_dir):
+        return None
+    for cls in sorted(os.listdir(data_dir)):
+        cls_dir = os.path.join(data_dir, cls)
+        if not os.path.isdir(cls_dir):
+            continue
+        for fname in sorted(os.listdir(cls_dir)):
+            if fname.lower().endswith((".jpg", ".jpeg", ".png")):
+                return os.path.join(cls_dir, fname)
+    return None
 
-    Full logit match is not expected (missing biases + final norm), but the
-    CLS representations should be highly correlated after weight transfer.
-    """
+
+def _validate(
+    timm_model,
+    our_model,
+    img_size: int,
+    image_path: str | None = None,
+) -> None:
+    """Run both models on a real image (or random noise) and report logit agreement."""
+    import timm
     import torch
+    from PIL import Image
 
-    rng  = np.random.default_rng(0)
-    img_size = 224 if "base" in model_name or "large" in model_name else 224
-    x_np  = rng.standard_normal((1, 3, img_size, img_size)).astype(np.float32)
-    x_th  = torch.from_numpy(x_np)
+    if image_path is None:
+        image_path = _find_sample_dog_image()
+
+    if image_path is not None:
+        print(f"  Using real image: {image_path}")
+        pil_img = Image.open(image_path).convert("RGB")
+        data_cfg = timm.data.resolve_data_config(timm_model.pretrained_cfg)
+        timm_tf = timm.data.create_transform(**data_cfg, is_training=False)
+        x_th = timm_tf(pil_img).unsqueeze(0)
+        x_np = _load_image(
+            image_path,
+            img_size=img_size,
+            mean=data_cfg["mean"],
+            std=data_cfg["std"],
+            crop_pct=data_cfg["crop_pct"],
+        )[np.newaxis]
+        input_diff = float(np.abs(x_th.numpy() - x_np).max())
+        print(f"  Preprocessed input max abs diff : {input_diff:.6f}")
+    else:
+        print("  No sample image found; validating with random Gaussian input.")
+        rng = np.random.default_rng(0)
+        x_np = rng.standard_normal((1, 3, img_size, img_size)).astype(np.float32)
+        x_th = torch.from_numpy(x_np)
 
     timm_model.eval()
     with torch.no_grad():
@@ -173,14 +211,18 @@ def _validate(timm_model, our_model, model_name: str) -> None:
 
     sim = cosine(timm_logits, our_logits)
     mae = float(np.abs(timm_logits - our_logits).mean())
-    print(f"\n  Logit cosine similarity : {sim:.4f}  (1.0 = perfect)")
-    print(f"  Logit mean abs error    : {mae:.4f}")
-    print("  Note: small gap expected — patch_embed has no bias in our model,")
-    print("        and float32 accumulation differs between NumPy and PyTorch.")
-    if sim > 0.99:
+    timm_top1 = int(timm_logits.argmax(axis=-1)[0])
+    our_top1  = int(our_logits.argmax(axis=-1)[0])
+    print(f"\n  Logit cosine similarity : {sim:.6f}  (1.0 = perfect)")
+    print(f"  Logit mean abs error    : {mae:.6f}")
+    print(f"  Top-1 ImageNet class    : timm={timm_top1}  ours={our_top1}")
+    print("  Note: tiny gap expected from tanh GELU approx and float32 accumulation order.")
+    if sim > 0.999 and timm_top1 == our_top1:
+        print("  [PASS] logits and top-1 prediction match timm closely")
+    elif sim > 0.99:
         print("  [PASS] similarity looks good for fine-tuning")
     else:
-        print("  [WARN] low similarity — check weight mapping (expected >0.99)")
+        print("  [WARN] low similarity — check weight mapping and preprocessing (expected >0.99)")
 
 
 # ---------------------------------------------------------------------------
@@ -214,6 +256,10 @@ def parse_args():
         "--validate", action="store_true",
         help="run a forward pass to check similarity after export",
     )
+    parser.add_argument(
+        "--image", default=None,
+        help="optional image path for --validate (defaults to a sample dog image if present)",
+    )
     return parser.parse_args()
 
 
@@ -222,7 +268,6 @@ def main():
 
     try:
         import timm
-        import torch
     except ImportError:
         sys.exit("timm and torch are required for export — pip install timm torch")
 
@@ -233,7 +278,7 @@ def main():
 
     print("Mapping weights...")
     cfg     = _MODEL_CONFIGS[args.model]
-    state   = _map_weights(state_dict, num_layers=cfg["num_layers"])
+    state   = _map_weights(state_dict)
     print(f"  {len(state)} keys exported")
 
     os.makedirs(args.output, exist_ok=True)
@@ -255,7 +300,7 @@ def main():
         print("Loading weights into NumPy model...")
         load_weights(our_model, out_path)
         print("Validating...")
-        _validate(timm_model, our_model, args.model)
+        _validate(timm_model, our_model, img_size=cfg["img_size"], image_path=args.image)
 
 
 if __name__ == "__main__":

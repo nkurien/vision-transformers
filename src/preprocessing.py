@@ -1,4 +1,5 @@
 import gzip
+import math
 import os
 import struct
 import urllib.request
@@ -97,17 +98,51 @@ def load_mnist(
 # Stanford Dogs
 # ---------------------------------------------------------------------------
 
-# ImageNet channel statistics — applied after scaling pixels to [0, 1]
-_IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-_IMAGENET_STD  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+# Default ViT-Base (timm augreg_in21k_ft_in1k) channel statistics — maps [0, 1] → [-1, 1]
+_VIT_MEAN = np.array([0.5, 0.5, 0.5], dtype=np.float32)
+_VIT_STD  = np.array([0.5, 0.5, 0.5], dtype=np.float32)
 
 
-def _load_image(path: str, img_size: int) -> np.ndarray:
-    """Load a JPEG/PNG, resize to (img_size, img_size), return (3, H, W) float32 normalised."""
+def _load_image(
+    path: str,
+    img_size: int,
+    mean: tuple[float, float, float] | np.ndarray = _VIT_MEAN,
+    std: tuple[float, float, float] | np.ndarray = _VIT_STD,
+    crop_pct: float = 0.9,
+) -> np.ndarray:
+    """Load an image matching timm ViT preprocessing: bicubic resize + center crop + normalise.
+
+    Resizes the shortest edge to floor(img_size / crop_pct) preserving aspect ratio
+    (e.g. 248 for img_size=224, crop_pct=0.9), center-crops to (img_size, img_size),
+    scales pixels to [0, 1], and normalises with (mean, std).
+
+    Returns:
+        (3, img_size, img_size) float32 array.
+    """
     img = Image.open(path).convert("RGB")
-    img = img.resize((img_size, img_size), Image.BILINEAR)
-    x   = np.asarray(img, dtype=np.float32) / 255.0          # (H, W, 3) in [0, 1]
-    x   = (x - _IMAGENET_MEAN) / _IMAGENET_STD               # ImageNet normalise
+    w, h = img.size
+
+    if crop_pct < 1.0:
+        resize_size = max(int(math.floor(img_size / crop_pct)), img_size)
+    else:
+        resize_size = img_size
+
+    if w <= h:
+        new_w = resize_size
+        new_h = max(int(resize_size * h / w), img_size)
+    else:
+        new_h = resize_size
+        new_w = max(int(resize_size * w / h), img_size)
+
+    img = img.resize((new_w, new_h), Image.BICUBIC)
+    left = int(round((new_w - img_size) / 2.0))
+    top  = int(round((new_h - img_size) / 2.0))
+    img  = img.crop((left, top, left + img_size, top + img_size))
+
+    mean_arr = np.asarray(mean, dtype=np.float32)
+    std_arr  = np.asarray(std,  dtype=np.float32)
+    x = np.asarray(img, dtype=np.float32) / 255.0             # (H, W, 3) in [0, 1]
+    x = (x - mean_arr) / std_arr
     return x.transpose(2, 0, 1)                               # (3, H, W)
 
 
@@ -117,6 +152,9 @@ def load_dogs(
     val_fraction: float = 0.2,
     seed: int = 0,
     max_per_class: int | None = None,
+    mean: tuple[float, float, float] | np.ndarray = _VIT_MEAN,
+    std: tuple[float, float, float] | np.ndarray = _VIT_STD,
+    crop_pct: float = 0.9,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]]:
     """Load Stanford Dogs from a folder-per-breed directory tree.
 
@@ -124,14 +162,17 @@ def load_dogs(
 
     Args:
         data_dir:       Root of the Images directory.
-        img_size:       Resize target (square). Default 224 for ViT-Base.
+        img_size:       Output crop size (square). Default 224 for ViT-Base.
         val_fraction:   Fraction of each class held out for validation.
         seed:           RNG seed for the per-class shuffle.
         max_per_class:  Cap images per class. Useful during development to
-                        avoid loading all ~11 GB into memory at once.
+                        avoid loading the full dataset into memory at once.
+        mean:           Per-channel normalisation mean (default 0.5 for timm ViT).
+        std:            Per-channel normalisation std  (default 0.5 for timm ViT).
+        crop_pct:       Center-crop ratio before cropping to img_size (default 0.9).
 
     Returns:
-        X_train: (N_train, 3, img_size, img_size) float32 — ImageNet normalised
+        X_train: (N_train, 3, img_size, img_size) float32
         y_train: (N_train,) int32
         X_val:   (N_val,   3, img_size, img_size) float32
         y_val:   (N_val,)   int32
@@ -168,16 +209,19 @@ def load_dogs(
         if max_per_class is not None:
             paths = paths[:max_per_class]
 
-        n_val  = int(len(paths) * val_fraction)
-        val_p  = paths[:n_val]
+        if val_fraction > 0 and len(paths) > 1:
+            n_val = max(1, int(len(paths) * val_fraction))
+        else:
+            n_val = 0
+        val_p   = paths[:n_val]
         train_p = paths[n_val:]
 
         for p in train_p:
-            X_train_list.append(_load_image(p, img_size))
+            X_train_list.append(_load_image(p, img_size, mean=mean, std=std, crop_pct=crop_pct))
             y_train_list.append(label)
 
         for p in val_p:
-            X_val_list.append(_load_image(p, img_size))
+            X_val_list.append(_load_image(p, img_size, mean=mean, std=std, crop_pct=crop_pct))
             y_val_list.append(label)
 
     X_train = np.stack(X_train_list).astype(np.float32)

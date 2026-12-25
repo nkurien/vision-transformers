@@ -30,7 +30,7 @@ def _make_state(D: int = 8, mlp_dim: int = 16, num_patches: int = 4,
     state["cls_token"]  = t(rng.standard_normal((1, 1, D)))
     state["pos_embed"]  = t(rng.standard_normal((1, num_patches + 1, D)))
     state["patch_embed.proj.weight"] = t(rng.standard_normal((D, 1, 2, 2)))
-    state["patch_embed.proj.bias"]   = t(rng.standard_normal((D,)))   # unsupported
+    state["patch_embed.proj.bias"]   = t(rng.standard_normal((D,)))
     state["head.weight"] = t(rng.standard_normal((num_classes, D)))
     state["head.bias"]   = t(rng.standard_normal((num_classes,)))
     state["norm.weight"] = t(rng.standard_normal((D,)))
@@ -68,7 +68,7 @@ def mapped():
 # ---------------------------------------------------------------------------
 
 EXPECTED_KEYS = (
-    ["patch_embed", "cls_token", "pos_embed", "head_W", "head_b",
+    ["patch_embed", "patch_embed_bias", "cls_token", "pos_embed", "head_W", "head_b",
      "norm_gamma", "norm_beta"]
     + [f"b{i}_{k}" for i in range(NL)
        for k in ("norm1_gamma", "norm1_beta",
@@ -93,7 +93,8 @@ def test_patch_embed_bias_exported(mapped):
 # ---------------------------------------------------------------------------
 
 SHAPE_CASES = [
-    ("patch_embed",    (4, D)),        # patch_dim=2*2*1=4
+    ("patch_embed",      (4, D)),      # patch_dim=2*2*1=4
+    ("patch_embed_bias", (D,)),
     ("cls_token",      (1, 1, D)),
     ("pos_embed",      (1, NP + 1, D)),
     ("head_W",         (D, NC)),
