@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 import numpy as np
@@ -17,11 +18,14 @@ def _softmax(x: np.ndarray) -> np.ndarray:
 
 
 def _cross_entropy(logits: np.ndarray, y: np.ndarray) -> tuple[float, np.ndarray]:
-    """Softmax cross-entropy loss and its gradient w.r.t. logits."""
-    B     = logits.shape[0]
-    probs = _softmax(logits)
-    loss  = -np.log(probs[np.arange(B), y] + 1e-10).mean()
-    grad  = probs.copy()
+    """Numerically stable softmax cross-entropy loss and its gradient w.r.t. logits."""
+    B = logits.shape[0]
+    shifted = logits - logits.max(axis=-1, keepdims=True)
+    exp_s = np.exp(shifted)
+    sum_exp = exp_s.sum(axis=-1, keepdims=True)
+    log_probs = shifted - np.log(sum_exp)
+    loss = float(-log_probs[np.arange(B), y].mean())
+    grad = exp_s / sum_exp
     grad[np.arange(B), y] -= 1.0
     grad /= B
     return loss, grad
@@ -163,9 +167,16 @@ def cosine_schedule(
     epoch a no-op with Adam's bias correction amplifying the tiny LR.
     """
     if epoch < warmup_epochs:
-        return lr_max * (epoch + 1) / max(warmup_epochs, 1)
-    progress = (epoch - warmup_epochs) / max(total_epochs - warmup_epochs, 1)
-    return lr_min + 0.5 * (lr_max - lr_min) * (1.0 + np.cos(np.pi * progress))
+        return float(lr_max * (epoch + 1) / max(warmup_epochs, 1))
+    effective_min = min(lr_min, lr_max)
+    if warmup_epochs == 0:
+        progress = epoch / max(total_epochs - 1, 1)
+    else:
+        decay_epochs = max(total_epochs - warmup_epochs, 1)
+        progress = min((epoch - warmup_epochs + 1) / decay_epochs, 1.0)
+    return float(
+        effective_min + 0.5 * (lr_max - effective_min) * (1.0 + math.cos(math.pi * progress))
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -241,14 +252,18 @@ def train_one_epoch(
     Returns:
         (mean_loss, accuracy) over the epoch.
     """
-    N       = X.shape[0]
+    N = X.shape[0]
+    if N == 0:
+        return 0.0, 0.0
+
     indices = np.random.permutation(N)
     total_loss    = 0.0
     total_correct = 0
+    seen          = 0
     num_batches   = 0
 
-    num_steps = (N - batch_size) // batch_size + 1
-    pbar = tqdm(range(0, N - batch_size + 1, batch_size), total=num_steps,
+    num_steps = (N + batch_size - 1) // batch_size
+    pbar = tqdm(range(0, N, batch_size), total=num_steps,
                 unit="batch", leave=False)
 
     for start in pbar:
@@ -264,14 +279,16 @@ def train_one_epoch(
         optimizer.params = _get_params(model)
         optimizer.step(t + num_batches + 1)
 
-        total_loss    += loss
-        total_correct += (logits.argmax(axis=-1) == yb).sum()
+        bs = len(yb)
+        total_loss    += loss * bs
+        total_correct += int((logits.argmax(axis=-1) == yb).sum())
+        seen          += bs
         num_batches   += 1
 
-        pbar.set_postfix(loss=f"{total_loss / num_batches:.4f}",
-                         acc=f"{total_correct / (num_batches * batch_size):.4f}")
+        pbar.set_postfix(loss=f"{total_loss / seen:.4f}",
+                         acc=f"{total_correct / seen:.4f}")
 
-    return total_loss / max(num_batches, 1), total_correct / N
+    return total_loss / N, total_correct / N
 
 
 def validate(
@@ -295,10 +312,9 @@ def validate(
 
     total_loss    = 0.0
     total_correct = 0
-    num_batches   = 0
 
-    num_steps = (N - batch_size) // batch_size + 1
-    pbar = tqdm(range(0, N - batch_size + 1, batch_size), total=num_steps,
+    num_steps = (N + batch_size - 1) // batch_size
+    pbar = tqdm(range(0, N, batch_size), total=num_steps,
                 unit="batch", leave=False, desc="Validating")
 
     for start in pbar:
@@ -310,11 +326,10 @@ def validate(
         logits   = model.forward(xb, training=False)
         loss, _  = _cross_entropy(logits, yb)
 
-        total_loss    += loss
-        total_correct += (logits.argmax(axis=-1) == yb).sum()
-        num_batches   += 1
+        total_loss    += loss * len(yb)
+        total_correct += int((logits.argmax(axis=-1) == yb).sum())
 
-    return total_loss / max(num_batches, 1), total_correct / N
+    return total_loss / N, total_correct / N
 
 
 # ---------------------------------------------------------------------------
@@ -361,7 +376,7 @@ def train(
     best_val_loss     = float("inf")
     patience          = 0
     t                 = 0
-    batches_per_epoch = max(len(X_train) // batch_size, 1)
+    batches_per_epoch = (len(X_train) + batch_size - 1) // batch_size if len(X_train) > 0 else 0
 
     for epoch in range(epochs):
         current_lr   = cosine_schedule(epoch, epochs, warmup_epochs, lr)
